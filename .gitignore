@@ -1,0 +1,29 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data / state
+.instance.lock
+*.tmp
+scalper.log
+paper_trades.json
+state.json
+settings.json
+tg_offset.json
+
+# User data
+users.json
+user_selections.json
+.tg_offset
