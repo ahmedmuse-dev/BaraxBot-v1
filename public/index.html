@@ -130,16 +130,28 @@
   .f{padding:7px 13px;border-radius:99px;font-size:12.5px;font-weight:700;color:var(--sub);background:rgba(61,139,255,.08);
      border:1px solid var(--line);white-space:nowrap;cursor:pointer;}
   .f.on{background:linear-gradient(135deg,#2f7bff,#1fa5ff);color:#fff;border-color:transparent;box-shadow:0 6px 16px rgba(47,123,255,.35);}
-  .wrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;padding:13px 14px;margin-bottom:10px;
-        border:1px solid var(--line);border-radius:16px;background:rgba(4,9,22,.4);}
+  .wrow{position:relative;border:1px solid var(--line);background:rgba(4,9,22,.4);border-radius:18px;padding:14px 14px 14px 17px;margin-bottom:12px;overflow:hidden;}
   .wrow:last-child{margin-bottom:0;}
-  .wrow .nm{font-weight:800;font-size:clamp(15px,4vw,17px);display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;}
-  .wrow .rk{font-size:11px;font-weight:800;color:var(--cyan);background:rgba(39,211,255,.12);padding:2px 6px;border-radius:7px;font-variant-numeric:tabular-nums;}
-  .wrow .cat{font-size:10.5px;font-weight:700;color:var(--sub);background:rgba(143,164,207,.12);padding:2px 8px;border-radius:99px;letter-spacing:.03em;}
-  .wrow .px{text-align:right;font-variant-numeric:tabular-nums;flex-shrink:0;}
-  .wrow .px b{font-size:clamp(15px,4vw,17px);}
-  .wrow .vol{color:var(--dim);font-size:12px;min-width:0;overflow-wrap:anywhere;line-height:1.35;}
-  .wrow .chg{display:flex;align-items:center;justify-content:flex-end;gap:6px;font-size:12.5px;font-weight:700;flex-shrink:0;}
+  .wrow::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line2);}
+  .wrow.long::before{background:linear-gradient(180deg,var(--green),rgba(31,209,139,.25));}
+  .wrow.short::before{background:linear-gradient(180deg,var(--red),rgba(255,93,115,.25));}
+  .wrow.low{opacity:.78;}
+  .wrow .w-h{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .wrow .nm{font-weight:800;font-size:clamp(16px,4.4vw,19px);letter-spacing:.2px;display:flex;align-items:center;gap:7px;min-width:0;flex:1;flex-wrap:wrap;}
+  .wrow .rk{font-size:11px;font-weight:800;color:var(--cyan);background:rgba(39,211,255,.12);padding:2px 7px;border-radius:7px;font-variant-numeric:tabular-nums;}
+  .wrow .px{margin-left:auto;text-align:right;flex:none;}
+  .wrow .px b{display:block;font-size:clamp(16px,4.6vw,19px);font-variant-numeric:tabular-nums;}
+  .wrow .px small{display:block;margin-top:1px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;}
+  .wrow .w-sub{margin-top:8px;display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;color:var(--sub);font-size:12px;font-weight:600;}
+  .wrow .cat{font-size:10.5px;font-weight:700;color:var(--sub);background:rgba(143,164,207,.12);padding:3px 9px;border-radius:99px;letter-spacing:.03em;}
+  .wrow .lv{margin-top:12px;}
+  .wrow .lv .d b.pos{color:var(--green);} .wrow .lv .d b.neg{color:var(--red);} .wrow .lv .d b.near{color:var(--amber);}
+  .wrow .lv .m b{color:var(--sub);}
+  .wrow .meta{margin-top:12px;padding-top:10px;}
+  .wrow .meta .sc{font-weight:800;font-variant-numeric:tabular-nums;}
+  .score i.hi{background:linear-gradient(90deg,#19b57a,var(--green));}
+  .score i.mid{background:linear-gradient(90deg,var(--blue),var(--cyan));}
+  .score i.lo{background:linear-gradient(90deg,#d98a1f,var(--amber));}
   .flash-up{animation:fu .9s;} .flash-dn{animation:fd .9s;}
   @keyframes fu{0%{color:var(--green);text-shadow:0 0 12px rgba(31,209,139,.7)}100%{color:inherit}}
   @keyframes fd{0%{color:var(--red);text-shadow:0 0 12px rgba(255,93,115,.7)}100%{color:inherit}}
@@ -575,14 +587,33 @@ function updateWatchlist() {
     const rkHtml = w.rank ? `<span class="rk">#${Number(w.rank)}</span>` : '';
     const st = w.setup_state || 'BUILDING';
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
-    const setupInfo = w.setup_type && w.setup_type !== 'NONE'
-      ? `${w.setup_type} · Score ${Number(w.opportunity_score || 0).toFixed(0)}${w.entry_level ? ' · Entry ' + price(w.entry_level) : ''}`
-      : `Vol $${money(w.volume_usdt)}`;
-    return `<div class="wrow">
-      <div class="nm">${rkHtml}<span>${esc(sym(w.symbol))}</span><span class="cat">${esc(w.category||'Altcoin')}</span><span class="pill ${stCls}" style="padding:2px 7px;font-size:10.5px">${esc(st)}</span></div>
-      <div class="px"><b class="${fl}">$${price(lp)}</b></div>
-      <div class="vol">${esc(setupInfo)}</div>
-      <div class="chg"><span class="${w.change_pct>=0?'pos':'neg'}">${pct(w.change_pct)}</span><span class="pill ${buy?'buy':'sell'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span></div></div>`;
+    const hasSetup = w.setup_type && w.setup_type !== 'NONE';
+    const setup = hasSetup ? String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase()) : 'No setup yet';
+    const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
+    const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
+    const entry = Number(w.entry_level);
+    const hasEntry = hasSetup && isFinite(entry) && entry > 0 && typeof lp === 'number' && isFinite(lp) && lp > 0;
+    const dist = hasEntry ? (entry - lp) / lp * 100 : null;
+    const distCls = dist === null ? '' : Math.abs(dist) < 0.15 ? 'near' : '';
+    const distTxt = dist === null ? '—' : (dist >= 0 ? '+' : '') + dist.toFixed(2) + '%';
+    const chg = Number(w.change_pct) || 0;
+    const lvl = hasSetup
+      ? `<div class="e"><span>Entry</span><b>${hasEntry ? price(entry) : '—'}</b></div>
+         <div class="d"><span>To entry</span><b class="${distCls}">${distTxt}</b></div>
+         <div class="m"><span>Volume</span><b>$${money(w.volume_usdt)}</b></div>`
+      : `<div class="e"><span>Price</span><b>${price(lp)}</b></div>
+         <div class="d"><span>24h</span><b class="${chg>=0?'pos':'neg'}">${pct(chg)}</b></div>
+         <div class="m"><span>Volume</span><b>$${money(w.volume_usdt)}</b></div>`;
+    const meta = hasSetup
+      ? `<div class="meta"><div class="grow"><span class="sc">Score ${score.toFixed(0)}</span><div class="score"><i class="${scCls}" style="width:${score}%"></i></div></div><span class="pill ${stCls}">${esc(st)}</span></div>`
+      : `<div class="meta"><span>Waiting for a setup…</span><span class="pill ${stCls}" style="margin-left:auto">${esc(st)}</span></div>`;
+    return `<div class="wrow ${hasSetup ? (buy?'long':'short') : ''} ${hasSetup && score < 60 ? 'low' : ''}">
+      <div class="w-h"><div class="nm">${rkHtml}<span>${esc(sym(w.symbol))}</span>${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span>` : ''}</div>
+        <div class="px"><b class="${fl}">$${price(lp)}</b><small class="${chg>=0?'pos':'neg'}">${pct(chg)} · 24h</small></div></div>
+      <div class="w-sub"><span class="cat">${esc(w.category||'Altcoin')}</span><span>${esc(setup)}</span></div>
+      <div class="lv">${lvl}</div>
+      ${meta}
+    </div>`;
   }).join('');
 }
 
