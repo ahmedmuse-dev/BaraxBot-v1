@@ -144,18 +144,18 @@
   .wrow.long::before{background:var(--green);} .wrow.short::before{background:var(--red);}
   .wrow.hot{border-color:rgba(61,139,255,.55);box-shadow:0 0 0 1px rgba(61,139,255,.18),0 8px 22px rgba(47,123,255,.14);}
   .wrow .w-h{display:flex;align-items:center;gap:10px;}
-  .wrow .rk{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;flex:none;font-size:12px;font-weight:800;color:var(--cyan);background:rgba(39,211,255,.12);font-variant-numeric:tabular-nums;}
   .wrow .nm{min-width:0;flex:1;}
   .wrow .nm b{display:block;font-size:clamp(15px,4.2vw,17px);font-weight:800;letter-spacing:.2px;line-height:1.15;}
-  .wrow .nm small{display:block;color:var(--dim);font-size:11px;font-weight:600;margin-top:1px;}
+  .wrow .nm small{display:flex;align-items:center;gap:8px;margin-top:4px;}
+  .wrow .cat{font-size:10.5px;font-weight:700;color:var(--sub);background:rgba(143,164,207,.12);padding:2px 8px;border-radius:99px;letter-spacing:.03em;}
   .wrow .px{margin-left:auto;text-align:right;flex:none;}
   .wrow .px b{display:block;font-size:clamp(15px,4.2vw,17px);font-variant-numeric:tabular-nums;}
   .wrow .px small{display:block;margin-top:1px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;}
-  .wrow .w-tags{margin-top:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+  .wrow .w-tags{margin-top:11px;flex-wrap:nowrap;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
   .wrow .w-tags .pill{padding:3px 8px;font-size:10.5px;}
   .wrow .setup{font-size:12px;font-weight:700;color:var(--sub);}
-  .wrow .sc{margin-left:auto;display:flex;align-items:baseline;gap:4px;font-size:11px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;}
-  .wrow .sc b{font-size:17px;letter-spacing:0;font-variant-numeric:tabular-nums;}
+  .wrow .sc{display:flex;align-items:baseline;gap:4px;font-size:11px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;}
+  .wrow .sc b{font-size:14px;letter-spacing:0;font-variant-numeric:tabular-nums;}
   .wrow .sc b.hi{color:var(--green);} .wrow .sc b.mid{color:var(--blue2);} .wrow .sc b.lo{color:var(--amber);}
   .radar{margin-top:10px;}
   .radar .rl{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--sub);font-weight:600;margin-bottom:5px;font-variant-numeric:tabular-nums;}
@@ -629,11 +629,10 @@ function updateWatchlist() {
            <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
       : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : 'No setup yet'}</span><span>Vol $${money(w.volume_usdt)}</span></div>`;
     return `<div class="wrow ${hasSetup ? (buy?'long':'short') : ''} ${hot?'hot':''}">
-      <div class="w-h">${w.rank ? `<div class="rk">${Number(w.rank)}</div>` : ''}
-        <div class="nm"><b>${esc(sym(w.symbol))}</b><small>${esc(w.category||'Altcoin')} · Vol $${money(w.volume_usdt)}</small></div>
+      <div class="w-h">
+        <div class="nm"><b>${esc(sym(w.symbol))}</b><small><span class="cat">${esc(w.category||'Altcoin')}</span>${hasSetup ? `<span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>` : ''}</small></div>
         <div class="px"><b class="${fl}">$${price(lp)}</b><small class="${chg>=0?'pos':'neg'}">${pct(chg)} 24h</small></div></div>
-      <div class="w-tags">${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span><span class="setup">${esc(setup)}</span>` : ''}<span class="pill ${stCls}">${esc(st)}</span>
-        ${hasSetup ? `<span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>` : ''}</div>
+      <div class="w-tags">${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span><span class="setup">${esc(setup)}</span>` : ''}<span class="pill ${stCls}" style="margin-left:auto">${esc(st)}</span></div>
       ${radar}
     </div>`;
   }).join('');
