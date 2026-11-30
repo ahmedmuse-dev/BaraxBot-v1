@@ -128,6 +128,20 @@
   .ladder .pin.up{border-color:var(--green);box-shadow:0 0 0 4px rgba(31,209,139,.25);} .ladder .pin.dn{border-color:var(--red);box-shadow:0 0 0 4px rgba(255,93,115,.25);}
   .ladder .ll{display:flex;justify-content:space-between;margin-top:7px;font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;}
   .ladder .ll .s{color:var(--red);} .ladder .ll .e{color:var(--blue2);} .ladder .ll .t{color:var(--green);}
+  .sig.cp{padding:12px 14px;}
+  .sig.cp .sg-b{margin-top:5px;display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;font-weight:600;}
+  .sig.cp .sg-b .l{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sig.cp .sg-b .r{flex:none;color:var(--sub);font-variant-numeric:tabular-nums;} .sig.cp .sg-b .r b{color:var(--txt);}
+  .sig.cp .ladder{margin-top:12px;}
+  .sig.cp .sg-lv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;}
+  .sig.cp .sg-lv>div:nth-child(2){text-align:center;} .sig.cp .sg-lv>div:nth-child(3){text-align:right;}
+  .sig.cp .sg-lv span{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--dim);}
+  .sig.cp .sg-lv b{display:block;margin-top:1px;font-size:clamp(13px,3.8vw,15px);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .sig.cp .sg-lv small{display:block;font-size:10.5px;font-weight:600;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .sig.cp .sg-lv .s b{color:var(--red);} .sig.cp .sg-lv .e b{color:var(--blue2);} .sig.cp .sg-lv .t b{color:var(--green);}
+  .sig.cp .sig-err{margin-top:10px;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+  .sig.cp .sig-err.open{white-space:normal;}
+  .pill.xs{padding:2px 7px;font-size:10px;}
 
   /* watchlist */
   .search{display:flex;align-items:center;gap:8px;background:rgba(4,9,22,.5);border:1px solid var(--line);border-radius:14px;padding:0 12px;margin-bottom:10px;}
@@ -548,33 +562,28 @@ function sigCard(s) {
   const st = closed
     ? `<span class="pill ${s.status==='TP'?'tp':s.status==='SL'?'sl':'mute'}">${esc(s.status)} ${pnl}</span>`
     : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${ic('act','sm')}${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
-  const tags = (s.auto_trade && !s.exec_error ? `<span class="pill open">AUTO</span>` : '') +
-               (s.exec_error ? `<span class="pill warn">PAPER · ERR</span>` : '');
+  const tag = s.exec_error ? `<span class="pill warn xs">PAPER</span>` : (s.auto_trade ? `<span class="pill open xs">AUTO</span>` : '');
   const setup = String(s.setup||'').replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
-  const extra = (s.htf_1h ? `<i class="sep"></i><span>1H ${esc(s.htf_1h)}</span>` : '') +
-                (s.adx_15m ? `<i class="sep"></i><span>ADX ${s.adx_15m}</span>` : '');
   const scoreVal = Math.max(0, Math.min(100, Number(s.score) || 0));
-  const execErr = s.exec_error ? `<div class="sig-err">Auto-trade fallback: ${esc(s.exec_error)}</div>` : '';
+  const execErr = s.exec_error ? `<div class="sig-err" onclick="this.classList.toggle('open')">${esc(s.exec_error)}</div>` : '';
   const E = Number(s.entry), SL = Number(s.sl), TP = Number(s.tp);
   const okL = [E, SL, TP].every(v => isFinite(v) && v > 0) && SL !== TP;
   const frac = p => Math.max(0, Math.min(100, (p - SL) / (TP - SL) * 100));
-  const rel = p => (p >= 0 ? '+' : '') + p.toFixed(2) + '%';
   const riskP = okL ? Math.abs(E - SL) / E * 100 : null;
   const rewP = okL ? Math.abs(TP - E) / E * 100 : null;
   const cur = closed ? Number(s.close_price) : Number(s.mark_price);
   const hasCur = isFinite(cur) && cur > 0;
   const pinCls = closed ? (s.status === 'TP' ? 'up' : s.status === 'SL' ? 'dn' : '') : (livePnl ? (s.live_pnl_pct >= 0 ? 'up' : 'dn') : '');
-  const ladder = okL ? `<div class="ladder"><div class="lb" style="--ep:${frac(E).toFixed(1)}%"><i class="tick" style="left:${frac(E).toFixed(1)}%"></i>${hasCur ? `<i class="pin ${pinCls}" style="left:${frac(cur).toFixed(1)}%"></i>` : ''}</div>
-      <div class="ll"><span class="s">SL</span>${hasCur ? `<span class="e" style="text-transform:none;letter-spacing:0">${closed ? 'Closed' : 'Now'} ${price(cur)}</span>` : '<span class="e">Entry</span>'}<span class="t">TP</span></div></div>` : '';
-  return `<div class="sig">
+  const ladder = okL ? `<div class="ladder"><div class="lb" style="--ep:${frac(E).toFixed(1)}%"><i class="tick" style="left:${frac(E).toFixed(1)}%"></i>${hasCur ? `<i class="pin ${pinCls}" style="left:${frac(cur).toFixed(1)}%"></i>` : ''}</div></div>` : '';
+  const nowTxt = hasCur ? `${closed ? 'Closed' : 'Now'} ${price(cur)}` : (long ? 'Buy' : 'Sell');
+  return `<div class="sig cp">
     <div class="sig-h"><div class="nm">${esc(sym(s.symbol))}<span class="pill ${long?'long':'short'}">${ic(long?'aup':'adown','sm')}${esc(s.direction)}</span></div><div class="sig-r">${st}<div class="dl" data-dl="${esc(s.id)}" title="Download entry chart">${ic('dl')}</div></div></div>
-    <div class="sig-sub"><span>${esc(setup)}</span><i class="sep"></i><span>${ago(s.created_ts)}</span>${extra}</div>
+    <div class="sg-b"><span class="l">${esc(setup)} · ${ago(s.created_ts)}</span>${tag}<span class="r">Score <b>${scoreVal.toFixed(0)}</b> · R:R <b>${Number(s.rr||0).toFixed(2)}</b></span></div>
     ${ladder}
-    <div class="lv"><div class="e"><span>Entry</span><b>${price(s.entry)}</b><small>${long?'Buy':'Sell'}</small></div>
-      <div class="s"><span>Stop</span><b>${price(s.sl)}</b><small>${riskP!==null ? '-' + riskP.toFixed(2) + '% risk' : ''}</small></div>
-      <div class="t"><span>Target</span><b>${price(s.tp)}</b><small>${rewP!==null ? rel(rewP) + ' reward' : ''}</small></div></div>
+    <div class="sg-lv"><div class="s"><span>Stop</span><b>${price(s.sl)}</b><small>${riskP!==null ? '-' + riskP.toFixed(2) + '%' : ''}</small></div>
+      <div class="e"><span>Entry</span><b>${price(s.entry)}</b><small>${nowTxt}</small></div>
+      <div class="t"><span>Target</span><b>${price(s.tp)}</b><small>${rewP!==null ? '+' + rewP.toFixed(2) + '%' : ''}</small></div></div>
     ${execErr}
-    <div class="meta"><div class="grow"><span>Score ${scoreVal.toFixed(0)}</span><div class="score"><i style="width:${scoreVal}%"></i></div></div><span>R:R ${Number(s.rr||0).toFixed(2)}</span>${tags}</div>
   </div>`;
 }
 
