@@ -281,7 +281,7 @@
   <div class="tab active" data-view="home"><svg class="i lg"><use href="#i-home"/></svg>Home</div>
   <div class="tab" data-view="signals"><svg class="i lg"><use href="#i-zap"/></svg>Signals</div>
   <div class="tab" data-view="watchlist"><svg class="i lg"><use href="#i-eye"/></svg>Watchlist</div>
-  <div class="tab admin-only" data-view="settings" style="display:none"><svg class="i lg"><use href="#i-sliders"/></svg>Settings</div>
+  <div class="tab" data-view="settings"><svg class="i lg"><use href="#i-sliders"/></svg>Settings</div>
   <div class="tab admin-only" data-view="users" style="display:none"><svg class="i lg"><use href="#i-users"/></svg>Users</div>
 </nav>
 
@@ -289,7 +289,7 @@
 const tg = window.Telegram ? window.Telegram.WebApp : null;
 if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor && tg.setHeaderColor('#050b1f'); tg.setBackgroundColor && tg.setBackgroundColor('#040916'); } catch(e){} }
 const INIT_DATA = tg ? tg.initData : "";
-let STATE = {status:null, signals:[], watchlist:[], stats:null, btc:null, settings:null, users:null, isAdmin:false, lastError:null};
+let STATE = {me:null, status:null, signals:[], watchlist:[], stats:null, btc:null, settings:null, users:null, isAdmin:false, lastError:null};
 let dirty = {};
 let badFields = new Set();
 let VIEW = 'home', WL_Q = '', WL_CAT = 'All';
@@ -365,6 +365,7 @@ function applySnapshot(data) {
     stats: stats || STATE.stats,
   });
   if (btc && typeof btc.price === 'number') STATE.btc = btc;
+  if (data.me) STATE.me = data.me;
   STATE.isAdmin = !!status.is_admin;
   document.querySelectorAll('.admin-only').forEach(el => el.style.display = STATE.isAdmin ? '' : 'none');
   STATE.lastError = null;
@@ -406,9 +407,19 @@ async function loadAll() {
       render();
       return;
     }
-    const [sigR, wlR, stR, btcR] = await Promise.allSettled([
-      api('/api/signals'), api('/api/watchlist'), api('/api/stats'), api('/api/btc')
+    if (status && status.approved === false) {
+      STATE.status = status;
+      STATE.isAdmin = false;
+      const blocked = status.status === 'blocked';
+      $('#main').innerHTML = `<div class="card"><div class="empty">${ic('shield')}${blocked ? 'Your access was blocked.' : 'Waiting for admin approval.'}<br><small>${blocked ? 'Contact the admin.' : 'You will get access as soon as the admin approves you.'}</small></div></div>`;
+      renderHeader();
+      return;
+    }
+    const [sigR, wlR, stR, btcR, meR] = await Promise.allSettled([
+      api('/api/signals'), api('/api/watchlist'), api('/api/stats'), api('/api/btc'),
+      status && status.is_admin ? Promise.resolve(null) : api('/api/me')
     ]);
+    if (meR.status === 'fulfilled' && meR.value) STATE.me = meR.value;
     const signals = sigR.status === 'fulfilled' ? sigR.value : null;
     const watchlist = wlR.status === 'fulfilled' ? wlR.value : null;
     const stats = stR.status === 'fulfilled' ? stR.value : null;
@@ -505,7 +516,7 @@ function errorBannerHtml() {
 
 function render() {
   const m = $('#main');
-  if ((VIEW === 'settings' || VIEW === 'users') && !STATE.isAdmin) VIEW = 'home';
+  if (VIEW === 'users' && !STATE.isAdmin) VIEW = 'home';
   $('#savebar').style.display = 'none';
   if (STATE.status && STATE.status.authenticated === false) {
     m.innerHTML = `<div class="card"><div class="empty">${ic('shield')}Authentication required.<br><small>${esc(STATE.lastError || 'Open this page from the Telegram bot.')}</small></div></div>`;
@@ -514,7 +525,7 @@ function render() {
   if (VIEW === 'home') m.innerHTML = errorBannerHtml() + renderHome();
   else if (VIEW === 'signals') m.innerHTML = errorBannerHtml() + renderSignals();
   else if (VIEW === 'watchlist') { m.innerHTML = errorBannerHtml() + renderWatchlistShell(); wireWatchlist(); updateWatchlist(); }
-  else if (VIEW === 'settings' && STATE.isAdmin) renderSettings(m);
+  else if (VIEW === 'settings') { if (STATE.isAdmin) renderSettings(m); else renderMySettings(m); }
   else if (VIEW === 'users' && STATE.isAdmin) renderUsers(m);
 }
 
@@ -551,6 +562,7 @@ function renderHome() {
   const pnl = Number(s.total_pnl_pct ?? 0);
   const pfDisp = s.profit_factor != null ? s.profit_factor : (s.total_closed > 0 && s.losses === 0 ? '∞' : '—');
   let h = btcCard();
+  h += myTradeHome();
   h += `<div class="grid2">
     <div class="tile"><div class="ic green">${ic('award')}</div><b>${s.win_rate ?? '—'}${s.win_rate!=null?'%':''}</b><span>Win rate</span></div>
     <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.total_closed ?? 0}</b><span>Closed trades</span></div>
@@ -568,6 +580,26 @@ function renderHome() {
   h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
   h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
   return h + `</div>`;
+}
+
+function myTradeHome() {
+  const me = STATE.me;
+  if (STATE.isAdmin || !me) return '';
+  if (!me.has_keys || !me.allow_auto) {
+    const msg = !me.allow_auto ? 'Auto-trade is not enabled for your account yet. Ask the admin.' : 'Add your Binance API keys in Settings to trade automatically.';
+    return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill mute">OFF</span></span></div><div class="muted" style="color:var(--dim);font-size:12.5px">${esc(msg)}</div></div>`;
+  }
+  const st = me.stats || {};
+  const on = me.auto_enabled && me.master_on;
+  const d = Number(st.pnl_24h_usdt || 0), t = Number(st.pnl_usdt || 0);
+  const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
+  return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill ${on?'tp':'mute'}">${on?'ON · LIVE':(me.master_on?'OFF':'PAUSED')}</span></span></div>
+    <div class="grid2" style="margin:0">
+      <div class="tile"><div class="ic ${d>=0?'green':'red'}">${ic(d>=0?'up':'down')}</div><b class="${d>=0?'pos':'neg'}">${sg(d)}</b><span>Last 24h (USDT)</span></div>
+      <div class="tile"><div class="ic ${t>=0?'green':'red'}">${ic('dollar')}</div><b class="${t>=0?'pos':'neg'}">${sg(t)}</b><span>Total PnL (USDT)</span></div>
+      <div class="tile"><div class="ic green">${ic('award')}</div><b>${st.win_rate ?? '—'}${st.win_rate!=null?'%':''}</b><span>Win rate · ${st.trades || 0} trades</span></div>
+      <div class="tile"><div class="ic blue">${ic('zap')}</div><b>${st.open_count || 0}</b><span>Open trades</span></div>
+    </div></div>`;
 }
 
 function sigCard(s) {
@@ -664,6 +696,8 @@ function updateWatchlist() {
 
 /* settings */
 const GROUPS = [
+  ['shield','red','Bot control','Admin switches. Users auto-trade OFF stops copying signals for every user (open trades keep their SL/TP).', [
+    ['toggle','Users auto-trade (master switch)','users_auto_trade_enabled']]],
   ['grid','blue','Coin categories','Choose which groups the scanner can include.', [
     ['toggle','Major coins','enable_major'],['toggle','Altcoins','enable_altcoin'],
     ['toggle','Meme coins','enable_meme'],['toggle','AI coins','enable_ai']]],
@@ -720,6 +754,8 @@ async function renderSettings(m) {
     }
     h += '</div></div>';
   }
+  h += `<div class="card col ${SET_OPEN.has('Scanner')?'open':''}" data-sec="Scanner"><div class="card-h"><span class="ic green">${ic('act')}</span>Scanner (bot on/off)<span class="chev">${ic('chev')}</span></div><div class="card-b">
+    <div class="row"><label>Scanning<small>Off = no new signals for anyone</small></label><div class="toggle ${STATE.status && STATE.status.scanning ? 'on' : ''}" id="tgScan"><i></i></div></div></div></div>`;
   h += `<div class="card col ${SET_OPEN.has('Binance connection')?'open':''}" data-sec="Binance connection"><div class="card-h"><span class="ic cyan">${ic('bolt2')}</span>Binance connection<span class="chev">${ic('chev')}</span></div><div class="card-b">
     <div class="row"><label>Test API keys<small>Checks keys, mode, position mode and balance</small></label>
     <button class="save dirty" id="btnTest" style="width:auto;padding:10px 18px;pointer-events:auto">Test</button></div></div></div>
@@ -745,6 +781,16 @@ async function renderSettings(m) {
       } catch (e) { toast('Delete failed: ' + (e?.message || 'error')); }
     };
     if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && run()); else if (confirm(msg)) run();
+  });
+  $('#tgScan').addEventListener('click', async () => {
+    const el = $('#tgScan'), next = !el.classList.contains('on');
+    try {
+      const r = await api('/api/scanning', {method:'POST', body: JSON.stringify({scanning: next})});
+      el.classList.toggle('on', !!r.scanning);
+      if (STATE.status) STATE.status.scanning = !!r.scanning;
+      toast(r.scanning ? 'Scanning ON' : 'Scanning OFF — no new signals');
+      renderHeader();
+    } catch (e) { toast('Failed: ' + (e?.message || 'error')); }
   });
   $('#btnTest').addEventListener('click', async () => {
     toast('Testing Binance…', 8000);
@@ -790,10 +836,111 @@ async function saveSettings() {
   if (badFields.size) { toast('Please enter a valid number for highlighted fields.'); return; }
   if (!Object.keys(dirty).length) return;
   try {
-    const res = await api('/api/settings', {method:'POST', body: JSON.stringify(dirty)});
+    const res = await api(STATE.isAdmin ? '/api/settings' : '/api/me/settings', {method:'POST', body: JSON.stringify(dirty)});
     if (res.errors && res.errors.length) { toast(res.errors.join('; '), 4000); return; }
-    STATE.settings = res.settings; dirty = {}; badFields.clear(); markDirty(); toast('Settings saved ✓'); loadAll();
+    if (STATE.isAdmin) STATE.settings = res.settings; else if (STATE.me) STATE.me.settings = res.settings;
+    dirty = {}; badFields.clear(); markDirty(); toast('Settings saved ✓'); loadAll();
   } catch (e) { toast('Save failed: ' + (e?.message || 'error')); }
+}
+
+/* my settings (non-admin) */
+const MY_FIELDS = [
+  ['int','Leverage (max 20)','leverage'],['toggle','Size by fixed margin','sizing_by_margin'],
+  ['float','Margin per trade (USDT)','margin_usdt'],['float','Risk per trade (if margin sizing off)','risk_usdt'],
+  ['int','Max open positions','max_open_positions'],['float','Daily loss limit (USDT, 0=off)','daily_loss_limit_usdt'],
+  ['toggle','SL/TP trigger on last price (chart wicks)','trigger_on_last_price']];
+
+async function renderMySettings(m) {
+  $('#savebar').style.display = 'none';
+  badFields.clear();
+  if (!STATE.me) {
+    m.innerHTML = '<div class="skel"></div><div class="skel"></div>';
+    try { STATE.me = await api('/api/me'); }
+    catch(e) { m.innerHTML = `<div class="card"><div class="empty">${ic('x')}Failed to load.<br><small>${esc(e?.message || 'Error')}</small></div></div>`; return; }
+  }
+  const me = STATE.me, s = me.settings || {};
+  const col = (key, icon, color, title, body) => `<div class="card col ${SET_OPEN.has(key)?'open':''}" data-sec="${key}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${title}<span class="chev">${ic('chev')}</span></div><div class="card-b">${body}</div></div>`;
+  const gate = me.allow_auto ? '<span class="pill tp">Allowed</span>' : '<span class="pill sl">Closed by admin</span>';
+  let h = col('My auto-trade','bolt2','amber','My auto-trade',
+    `<div class="row"><label>Admin access<small>LIVE only · the admin opens or closes this</small></label>${gate}</div>
+     <div class="row"><label>Auto-trade<small>${me.master_on ? 'Trades every new signal on your Binance account' : 'Paused by the admin'}</small></label>
+     <div class="toggle ${me.auto_enabled?'on':''}" id="tgMine"><i></i></div></div>`);
+  let f = '';
+  for (const [type, label, key] of MY_FIELDS) {
+    f += type === 'toggle'
+      ? `<div class="row"><label>${esc(label)}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`
+      : `<div class="row"><label>${esc(label)}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(s[key] ?? '')}"></div>`;
+  }
+  h += col('Risk & auto-trade','shield','amber','Risk & auto-trade', `<div class="muted" style="color:var(--dim);font-size:12.5px;margin:0 0 6px">Position = margin × leverage. Turn off margin sizing to size by risk at the stop.</div>` + f);
+  const inpStyle = 'width:100%;margin-top:6px;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(4,9,22,.5);color:var(--txt);font-size:14px;';
+  let kb;
+  if (me.has_keys) {
+    kb = `<div class="row"><label>API key<small>${esc(me.key_hint || '')} · saved &amp; encrypted</small></label>
+      <button class="save dirty" id="btnMyTest" style="width:auto;padding:10px 16px;pointer-events:auto">Test</button></div>
+      <div class="row"><label>Remove keys<small>Turns auto-trade off</small></label><button class="save danger" id="btnMyDel" style="width:auto;padding:10px 16px">Remove</button></div>`;
+  } else if (!me.keys_secret_ready) {
+    kb = `<div class="empty">${ic('x')}Server not ready for API keys.<br><small>The admin must set KEYS_SECRET.</small></div>`;
+  } else {
+    kb = `<div class="muted" style="color:var(--dim);font-size:12.5px;margin:0 0 8px">Create a Binance Futures API key: <b>Enable Futures</b> ON, <b>Withdrawals</b> OFF. Keys are checked with Binance, then stored encrypted.</div>
+      <label style="font-size:13px;color:var(--sub)">API key</label><input id="myKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" style="${inpStyle}">
+      <label style="font-size:13px;color:var(--sub);display:block;margin-top:10px">API secret</label><input id="mySecret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="${inpStyle}">
+      <button class="save dirty" id="btnMySave" style="width:100%;margin-top:14px;padding:12px;pointer-events:auto">Verify &amp; save keys</button>`;
+  }
+  h += col('Binance API keys','bolt2','cyan','Binance API keys', kb);
+  m.innerHTML = h + '<div style="height:70px"></div>';
+  $('#savebar').style.display = '';
+  wireSettings(); markDirty();
+  document.querySelectorAll('.card.col .card-h').forEach(hd => hd.addEventListener('click', () => {
+    const c = hd.parentElement, k = c.dataset.sec;
+    c.classList.toggle('open');
+    if (c.classList.contains('open')) SET_OPEN.add(k); else SET_OPEN.delete(k);
+  }));
+  const again = () => renderMySettings($('#main'));
+  $('#tgMine').addEventListener('click', async () => {
+    const next = !$('#tgMine').classList.contains('on');
+    if (next) {
+      const msg = 'Turn on LIVE auto-trade? Real orders will be placed on your Binance account.';
+      const ok = await new Promise(r => { if (tg && tg.showConfirm) tg.showConfirm(msg, r); else r(confirm(msg)); });
+      if (!ok) return;
+    }
+    try {
+      const r = await api('/api/me/trade', {method:'POST', body: JSON.stringify({enabled: next})});
+      if (!r.ok) { toast(r.error || 'Not allowed', 4500); return; }
+      STATE.me.auto_enabled = next; toast(next ? 'Auto-trade ON' : 'Auto-trade OFF'); again();
+    } catch (e) { toast('Failed: ' + (e?.message || 'error')); }
+  });
+  const sv = $('#btnMySave');
+  if (sv) sv.addEventListener('click', async () => {
+    const key = $('#myKey').value.trim(), secret = $('#mySecret').value.trim();
+    if (!key || !secret) { toast('Enter the API key and secret'); return; }
+    toast('Checking with Binance…', 9000);
+    try {
+      const r = await api('/api/me/keys', {method:'POST', body: JSON.stringify({key, secret})});
+      if (!r.ok) { toast(r.error || 'Rejected', 6000); return; }
+      STATE.me = await api('/api/me');
+      toast('Keys saved ✓' + (r.usdt != null ? ' · ' + Number(r.usdt).toFixed(2) + ' USDT available' : ''), 5000); again();
+    } catch (e) { toast('Failed: ' + (e?.message || 'error')); }
+  });
+  const ts = $('#btnMyTest');
+  if (ts) ts.addEventListener('click', async () => {
+    toast('Testing Binance…', 8000);
+    try {
+      const r = await api('/api/me/test', {method:'POST', body: '{}'});
+      toast(r.ok ? `✓ LIVE · ${r.hedge ? 'Hedge' : 'One-way'} mode · ${Number(r.usdt ?? 0).toFixed(2)} USDT available` : `✗ ${r.error}`, 7000);
+    } catch (e) { toast('Test failed: ' + (e?.message || 'error')); }
+  });
+  const dl = $('#btnMyDel');
+  if (dl) dl.addEventListener('click', () => {
+    const msg = 'Remove your API keys? Auto-trade will be turned off.';
+    const run = async () => {
+      try {
+        const r = await api('/api/me/keys', {method:'DELETE'});
+        if (!r.ok) { toast(r.error || 'Failed', 5000); return; }
+        STATE.me = await api('/api/me'); toast('Keys removed'); again();
+      } catch (e) { toast('Failed: ' + (e?.message || 'error')); }
+    };
+    if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && run()); else if (confirm(msg)) run();
+  });
 }
 
 /* users */
@@ -811,10 +958,20 @@ async function renderUsers(m) {
   h += entries.length ? entries.map(([id, u]) => {
     const cls = u.status==='approved'?'tp':u.status==='blocked'?'sl':'mute';
     return `<div class="urow"><div class="av">${esc((u.name||id).charAt(0).toUpperCase())}</div>
-      <div class="nm">${esc(u.name || id)}<small>${esc(id)} · <span class="pill ${cls}" style="padding:1px 7px">${esc(u.status)}</span></small></div>
+      <div class="nm">${esc(u.name || id)}<small>${esc(id)} · <span class="pill ${cls}" style="padding:1px 7px">${esc(u.status)}</span>${u.has_keys ? ' · <span class="pill open" style="padding:1px 7px">keys</span>' : ''}${u.auto_enabled ? ' · <span class="pill tp" style="padding:1px 7px">auto ON</span>' : ''}</small>
+        ${u.status==='approved' ? `<small>${u.trades||0} trades · ${u.win_rate!=null?u.win_rate+'% win · ':''}<span class="${(u.pnl_usdt||0)>=0?'pos':'neg'}">${(u.pnl_usdt||0)>=0?'+':''}${Number(u.pnl_usdt||0).toFixed(2)} USDT</span>${u.open?' · '+u.open+' open':''}</small>
+        <small style="display:flex;align-items:center;gap:8px;margin-top:6px">Auto-trade (LIVE) <span class="toggle ${u.allow_auto?'on':''}" data-allow="${esc(id)}" style="transform:scale(.8);transform-origin:left center"><i></i></span></small>` : ''}</div>
       <div class="acts"><div class="ib ok" data-user-action="approve:${esc(id)}">${ic('check')}</div><div class="ib no" data-user-action="block:${esc(id)}">${ic('x')}</div></div></div>`;
   }).join('') : `<div class="empty">${ic('users')}No users yet.</div>`;
   m.innerHTML = h + '</div>';
+  document.querySelectorAll('[data-allow]').forEach(el => el.addEventListener('click', async () => {
+    const id = el.dataset.allow, next = !el.classList.contains('on');
+    try {
+      await api('/api/users/' + encodeURIComponent(id) + '/allow', {method:'POST', body: JSON.stringify({allow: next})});
+      toast(next ? 'Auto-trade opened for user ✓' : 'Auto-trade closed for user');
+    } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
+    STATE.users = null; render();
+  }));
   document.querySelectorAll('[data-user-action]').forEach(btn => btn.addEventListener('click', async () => {
     const idx = btn.dataset.userAction.indexOf(':');
     const action = btn.dataset.userAction.slice(0, idx);
@@ -905,7 +1062,7 @@ $('#saveBtn').addEventListener('click', saveSettings);
 document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   tab.classList.add('active'); VIEW = tab.dataset.view;
-  if (VIEW === 'settings') { STATE.settings = null; dirty = {}; badFields.clear(); }
+  if (VIEW === 'settings') { STATE.settings = null; dirty = {}; badFields.clear(); if (!STATE.isAdmin) STATE.me = null; }
   if (VIEW === 'users') STATE.users = null;
   window.scrollTo({top:0});
   render();
