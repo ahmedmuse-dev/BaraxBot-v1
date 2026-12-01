@@ -214,6 +214,11 @@
   .ib{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);cursor:pointer;}
   .ib.ok{color:var(--green);border-color:rgba(31,209,139,.35);} .ib.no{color:var(--red);border-color:rgba(255,93,115,.35);}
 
+  .card.col .card-h{margin:0;cursor:pointer;user-select:none;}
+  .card.col.open .card-h{margin-bottom:12px;}
+  .card.col .card-b{display:none;} .card.col.open .card-b{display:block;}
+  .card.col .chev{margin-left:auto;display:grid;place-items:center;color:var(--dim);transition:transform .2s;}
+  .card.col.open .chev{transform:rotate(180deg);}
   .empty{text-align:center;color:var(--sub);padding:26px 10px;overflow-wrap:anywhere;} .empty svg{width:34px;height:34px;color:var(--line2);display:block;margin:0 auto 8px;}
   .skel{height:120px;border-radius:var(--r);margin-bottom:14px;background:linear-gradient(90deg,var(--card),var(--card2),var(--card));background-size:200% 100%;animation:sk 1.2s infinite;}
   @keyframes sk{to{background-position:-200% 0}}
@@ -255,6 +260,7 @@
     <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
     <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
     <symbol id="i-dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
     <symbol id="i-bolt2" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></symbol>
   </defs>
 </svg>
@@ -284,6 +290,7 @@ let STATE = {status:null, signals:[], watchlist:[], stats:null, btc:null, settin
 let dirty = {};
 let badFields = new Set();
 let VIEW = 'home', WL_Q = '', WL_CAT = 'All';
+const SET_OPEN = new Set();
 const PREV = {};            // last seen prices, for the up/down flash
 const LIVE = { es:null, connected:false, lastTick:0, pollTimer:null, busy:false, lastChips:'', chartUrl:null };
 
@@ -701,24 +708,29 @@ async function renderSettings(m) {
   }
   const s = STATE.settings; let h = '';
   for (const [icon, color, title, note, fields] of GROUPS) {
-    h += `<div class="card"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}</div>` + (note?`<div class="muted" style="color:var(--dim);font-size:12.5px;margin:-4px 0 6px">${esc(note)}</div>`:'');
+    h += `<div class="card col ${SET_OPEN.has(title)?'open':''}" data-sec="${esc(title)}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}<span class="chev">${ic('chev')}</span></div><div class="card-b">` + (note?`<div class="muted" style="color:var(--dim);font-size:12.5px;margin:0 0 6px">${esc(note)}</div>`:'');
     for (const [type, label, key] of fields) {
       const val = s[key] ?? '';
       h += type === 'toggle'
         ? `<div class="row"><label>${esc(label)}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`
         : `<div class="row"><label>${esc(label)}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(val)}"></div>`;
     }
-    h += '</div>';
+    h += '</div></div>';
   }
-  h += `<div class="card"><div class="card-h"><span class="ic cyan">${ic('bolt2')}</span>Binance connection</div>
+  h += `<div class="card col ${SET_OPEN.has('Binance connection')?'open':''}" data-sec="Binance connection"><div class="card-h"><span class="ic cyan">${ic('bolt2')}</span>Binance connection<span class="chev">${ic('chev')}</span></div><div class="card-b">
     <div class="row"><label>Test API keys<small>Checks keys, mode, position mode and balance</small></label>
-    <button class="save dirty" id="btnTest" style="width:auto;padding:10px 18px;pointer-events:auto">Test</button></div></div>
-    <div class="card"><div class="card-h"><span class="ic red">${ic('x')}</span>Data</div>
+    <button class="save dirty" id="btnTest" style="width:auto;padding:10px 18px;pointer-events:auto">Test</button></div></div></div>
+    <div class="card col ${SET_OPEN.has('Data')?'open':''}" data-sec="Data"><div class="card-h"><span class="ic red">${ic('x')}</span>Data<span class="chev">${ic('chev')}</span></div><div class="card-b">
     <div class="row"><label>Delete signals data<small>Removes all signals, history and stats. Open auto-trade positions are kept.</small></label>
-    <button class="save danger" id="btnReset" style="width:auto;padding:10px 18px">Delete</button></div></div>`;
+    <button class="save danger" id="btnReset" style="width:auto;padding:10px 18px">Delete</button></div></div></div>`;
   m.innerHTML = h + '<div style="height:70px"></div>';
   $('#savebar').style.display = '';
   wireSettings(); markDirty();
+  document.querySelectorAll('.card.col .card-h').forEach(hd => hd.addEventListener('click', () => {
+    const c = hd.parentElement, k = c.dataset.sec;
+    c.classList.toggle('open');
+    if (c.classList.contains('open')) SET_OPEN.add(k); else SET_OPEN.delete(k);
+  }));
   $('#btnReset').addEventListener('click', () => {
     const msg = 'Delete ALL signals data and stats? This cannot be undone.';
     const run = async () => {
