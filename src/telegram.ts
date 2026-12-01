@@ -72,7 +72,7 @@ export function broadcast(text: string): void {
   if (APP.TELEGRAM_ADMIN_ID) targets.add(APP.TELEGRAM_ADMIN_ID);
   for (const chatId of targets) {
     if (chatId === APP.TELEGRAM_ADMIN_ID || users[chatId]?.status === "approved") {
-      void send(chatId, text);
+      void send(chatId, text, _webappKeyboard());
     }
   }
 }
