@@ -211,6 +211,7 @@ export interface Settings {
   risk_usdt: number;
   max_open_positions: number;
   daily_loss_limit_usdt: number;
+  trigger_on_last_price: boolean;
 
   require_approval: boolean;
   [key: string]: unknown;
@@ -275,6 +276,7 @@ export const DEFAULTS: Settings = {
   risk_usdt: 10.0,
   max_open_positions: 3,
   daily_loss_limit_usdt: 0.0,
+  trigger_on_last_price: true,
 
   require_approval: true,
 };
@@ -365,6 +367,7 @@ const _BOOL_KEYS = new Set([
   "use_htf_filter",
   "use_btc_filter",
   "use_vwap_filter",
+  "trigger_on_last_price",
 ]);
 
 export function setSettings(patch: unknown): [Settings, string[]] {
@@ -2030,6 +2033,18 @@ export function getStats() {
   };
 }
 
+export function resetSignalData(): { deleted: number; kept: number } {
+  const keep = STATE.signals.filter(
+    (s) => s.status === "OPEN" && s.order_ids && Object.keys(s.order_ids).length > 0
+  );
+  const deleted = STATE.signals.length - keep.length;
+  STATE.signals = keep;
+  saveJson(F_SIGNALS, STATE.signals);
+  log.info(`[RESET] Deleted ${deleted} signals, kept ${keep.length} open auto-trade signals`);
+  emitUpdate("signals_reset");
+  return { deleted, kept: keep.length };
+}
+
 async function _closePriceCheck(): Promise<void> {
   const paperOpen = openSignals().filter((s) => !s.auto_trade);
   if (!paperOpen.length) return;
@@ -2038,7 +2053,7 @@ async function _closePriceCheck(): Promise<void> {
   try {
     markMap = await allMarkPricesCached(2);
   } catch {
-    return;
+    markMap = new Map();
   }
 
   for (const s of paperOpen) {
@@ -2053,6 +2068,50 @@ async function _closePriceCheck(): Promise<void> {
       else if (price <= s.tp) closeSignal(s.id, "TP", price);
     }
   }
+
+  // Wick check: 1m candles (same last-price data the chart shows) catch touches the mark-price poll can miss
+  await Promise.all(paperOpen.filter((s) => s.status === "OPEN").map((s) => _wickCheck(s)));
+}
+
+const _WICK_FROM = new Map<string, number>();
+
+async function _wickCheck(s: SignalRecord): Promise<void> {
+  // Skip the candle the signal was created in: part of it happened before entry
+  const firstFull = Math.floor(Number(s.created_ts) / 60_000) * 60_000 + 60_000;
+  const from = Math.max(firstFull, _WICK_FROM.get(s.id) ?? 0);
+  if (nowMs() < from) return;
+  let rows: any[];
+  try {
+    rows = await MARKET.request<any[]>(
+      "GET",
+      "/fapi/v1/klines",
+      { symbol: s.symbol, interval: "1m", startTime: from, limit: 1000 },
+      { retries: 0, timeout: 6 }
+    );
+  } catch {
+    return;
+  }
+  if (!Array.isArray(rows)) return;
+  const long_ = s.direction === "LONG";
+  for (const r of rows) {
+    const high = Number(r[2]);
+    const low = Number(r[3]);
+    const slHit = long_ ? low <= s.sl : high >= s.sl;
+    const tpHit = long_ ? high >= s.tp : low <= s.tp;
+    // If both levels were touched inside one candle, assume the stop came first
+    if (slHit) {
+      closeSignal(s.id, "SL", s.sl, "(wick)");
+      _WICK_FROM.delete(s.id);
+      return;
+    }
+    if (tpHit) {
+      closeSignal(s.id, "TP", s.tp, "(wick)");
+      _WICK_FROM.delete(s.id);
+      return;
+    }
+  }
+  // Re-read the still-forming candle next time
+  _WICK_FROM.set(s.id, Math.floor(nowMs() / 60_000) * 60_000);
 }
 
 async function _refreshEntry(cand: SignalRecord, S: Settings): Promise<SignalRecord | null> {
@@ -2943,78 +3002,3 @@ async function _isHedge(client: BinanceFuturesClient): Promise<boolean> {
 
 async function _positionQty(
   client: BinanceFuturesClient,
-  symbol: string,
-  posSide: string | null = null
-): Promise<number> {
-  let rows = await client.positionRisk(symbol);
-  if (rows && !Array.isArray(rows)) rows = [rows];
-  let total = 0;
-  for (const r of rows || []) {
-    if (r.symbol !== symbol) continue;
-    if (posSide && !["BOTH", posSide].includes(r.positionSide || "BOTH")) continue;
-    total += Math.abs(Number(r.positionAmt || 0));
-  }
-  return total;
-}
-
-async function _applyLeverage(
-  client: BinanceFuturesClient,
-  symbol: string,
-  wanted: number
-): Promise<number> {
-  const candidates = [wanted, ...[20, 10, 5, 3, 2, 1].filter((x) => x < wanted)];
-  for (const lev of candidates) {
-    try {
-      await client.setLeverage(symbol, lev);
-      return lev;
-    } catch (e) {
-      if (e instanceof BinanceError && e.code === -4028) continue;
-      throw e;
-    }
-  }
-  throw new Error("no valid leverage for this symbol");
-}
-
-async function _flatten(
-  client: BinanceFuturesClient,
-  symbol: string,
-  direction: "LONG" | "SHORT",
-  hedge: boolean,
-  qtyHint: string | number | null = null,
-  step?: string
-): Promise<void> {
-  try {
-    await client.cancelAllAlgoOrders(symbol);
-  } catch (e) {
-    log.error("could not cancel SL/TP for", symbol, e);
-  }
-  let qty: number | null = null;
-  try {
-    qty = await _positionQty(client, symbol, hedge ? direction : null);
-  } catch (e) {
-    log.error("position lookup failed for", symbol, e);
-  }
-  if (qty === null) {
-    qty = qtyHint ? Number(qtyHint) : 0;
-  }
-  if (qty <= 0) return;
-
-  // Quantize to exchange LOT_SIZE step so floating-point precision never fails with -1111
-  const flt = step ? null : await _symbolFilters(client, symbol).catch(() => undefined);
-  const effStep = step || flt?.step;
-  const qtyStr = effStep ? _quantize(qty, effStep, "down") : String(qty);
-  if (Number(qtyStr) <= 0) return;
-
-  const params: Record<string, unknown> = {
-    symbol,
-    side: direction === "LONG" ? "SELL" : "BUY",
-    type: "MARKET",
-    quantity: qtyStr,
-  };
-  if (hedge) {
-    params.positionSide = direction;
-  } else {
-    params.reduceOnly = "true";
-  }
-
-  let last: unkno
