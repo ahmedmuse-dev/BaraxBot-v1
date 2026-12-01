@@ -21,7 +21,7 @@ const BINANCE_API_SECRET = (process.env.BINANCE_API_SECRET || "").trim();
 const BINANCE_TESTNET_API_KEY = (process.env.BINANCE_TESTNET_API_KEY || "").trim();
 const BINANCE_TESTNET_API_SECRET = (process.env.BINANCE_TESTNET_API_SECRET || "").trim();
 
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
+export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 } catch {
@@ -59,7 +59,7 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function loadJson<T>(filePath: string, fallback: T): T {
+export function loadJson<T>(filePath: string, fallback: T): T {
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
     return JSON.parse(raw) as T;
@@ -68,7 +68,7 @@ function loadJson<T>(filePath: string, fallback: T): T {
   }
 }
 
-function saveJson(filePath: string, data: unknown): void {
+export function saveJson(filePath: string, data: unknown): void {
   try {
     const tmp = `${filePath}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
@@ -204,6 +204,7 @@ export interface Settings {
   breakout_rsi_min: number;
 
   auto_trade_enabled: boolean;
+  users_auto_trade_enabled: boolean;
   testnet: boolean;
   leverage: number;
   sizing_by_margin: boolean;
@@ -269,6 +270,7 @@ export const DEFAULTS: Settings = {
   breakout_rsi_min: 28.0,
 
   auto_trade_enabled: false,
+  users_auto_trade_enabled: true,
   testnet: true,
   leverage: 5,
   sizing_by_margin: true,
@@ -354,6 +356,7 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
 
 const _BOOL_KEYS = new Set([
   "auto_trade_enabled",
+  "users_auto_trade_enabled",
   "testnet",
   "require_approval",
   "enable_major",
@@ -443,11 +446,16 @@ export class BinanceFuturesClient {
   private _timeOff = 0;
   private _timeSynced = false;
 
-  constructor(testnet = true) {
+  constructor(testnet = true, creds?: { key: string; secret: string }) {
     this.testnet = testnet;
     this.base = testnet ? BinanceFuturesClient.TESTNET : BinanceFuturesClient.MAINNET;
-    this.apiKey = testnet ? BINANCE_TESTNET_API_KEY : BINANCE_API_KEY;
-    this.apiSecret = testnet ? BINANCE_TESTNET_API_SECRET : BINANCE_API_SECRET;
+    if (creds) {
+      this.apiKey = creds.key;
+      this.apiSecret = creds.secret;
+    } else {
+      this.apiKey = testnet ? BINANCE_TESTNET_API_KEY : BINANCE_API_KEY;
+      this.apiSecret = testnet ? BINANCE_TESTNET_API_SECRET : BINANCE_API_SECRET;
+    }
   }
 
   hasKeys(): boolean {
@@ -1951,6 +1959,27 @@ export function escHtml(x: unknown): string {
     .replace(/'/g, "&#39;");
 }
 
+export const HOOKS: {
+  onSignalOpen: ((sig: SignalRecord) => void) | null;
+} = { onSignalOpen: null };
+
+type DirectNotifierFn = (chatId: string, text: string) => void;
+let _DIRECT: DirectNotifierFn | null = null;
+export function setDirectNotifier(fn: DirectNotifierFn): void {
+  _DIRECT = fn;
+}
+export function notifyUser(chatId: string, text: string): void {
+  if (!_DIRECT) return;
+  try {
+    _DIRECT(String(chatId), text);
+  } catch (e) {
+    log.warning("direct notify failed:", e instanceof Error ? e.message : String(e));
+  }
+}
+export function notifyAdmin(text: string): void {
+  _notify(text);
+}
+
 export function addSignal(sig: SignalRecord): void {
   STATE.signals.push(sig);
   if (STATE.signals.length > 500) {
@@ -1960,6 +1989,13 @@ export function addSignal(sig: SignalRecord): void {
   _notify(`🚨 New signal ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
   if (sig.auto_trade) {
     void _executeTrade(sig);
+  }
+  if (HOOKS.onSignalOpen) {
+    try {
+      HOOKS.onSignalOpen(sig);
+    } catch (e) {
+      log.warning("onSignalOpen hook failed:", e instanceof Error ? e.message : String(e));
+    }
   }
   emitUpdate("signal_open");
 }
@@ -2826,18 +2862,14 @@ interface SymbolFilter {
   min_notional: string;
 }
 
-const _FILTER_CACHE = {
-  ts: 0,
-  testnet: null as boolean | null,
-  sym: new Map<string, SymbolFilter>(),
-};
+const _FILTER_CACHE = new Map<boolean, { ts: number; sym: Map<string, SymbolFilter> }>();
 const _AUTH_ERRORS = new Set([-2014, -2015, -1022, -2017]);
 const _ALGO_HIT = new Set(["TRIGGERED", "FINISHED"]);
-const _ALGO_DEAD = new Set(["CANCELED", "CANCELLED", "EXPIRED", "REJECTED"]);
+export const _ALGO_DEAD = new Set(["CANCELED", "CANCELLED", "EXPIRED", "REJECTED"]);
 
 let _tradeLockChain: Promise<void> = Promise.resolve();
 
-function withTradeLock<T>(fn: () => Promise<T>): Promise<T> {
+export function withTradeLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = _tradeLockChain.then(fn, fn);
   _tradeLockChain = next.then(
     () => undefined,
@@ -2909,13 +2941,10 @@ export function _quantize(
   return formatDecimal(q * sScaled, scale);
 }
 
-async function _symbolFilters(client: BinanceFuturesClient, symbol: string): Promise<SymbolFilter | undefined> {
+export async function _symbolFilters(client: BinanceFuturesClient, symbol: string): Promise<SymbolFilter | undefined> {
   const nowSec = Date.now() / 1000;
-  if (
-    nowSec - _FILTER_CACHE.ts > 3600 ||
-    _FILTER_CACHE.testnet !== client.testnet ||
-    !_FILTER_CACHE.sym.has(symbol)
-  ) {
+  const cached = _FILTER_CACHE.get(client.testnet);
+  if (!cached || nowSec - cached.ts > 3600 || !cached.sym.has(symbol)) {
     const info = await client.exchangeInfo();
     const out = new Map<string, SymbolFilter>();
     for (const s of info.symbols || []) {
@@ -2950,11 +2979,10 @@ async function _symbolFilters(client: BinanceFuturesClient, symbol: string): Pro
         });
       }
     }
-    _FILTER_CACHE.ts = nowSec;
-    _FILTER_CACHE.testnet = client.testnet;
-    _FILTER_CACHE.sym = out;
+    _FILTER_CACHE.set(client.testnet, { ts: nowSec, sym: out });
+    return out.get(symbol);
   }
-  return _FILTER_CACHE.sym.get(symbol);
+  return cached.sym.get(symbol);
 }
 
 function _markAutoFailed(sigId: string, reason: unknown): void {
@@ -3000,7 +3028,7 @@ async function _isHedge(client: BinanceFuturesClient): Promise<boolean> {
   }
 }
 
-async function _positionQty(
+export async function _positionQty(
   client: BinanceFuturesClient,
   symbol: string,
   posSide: string | null = null
@@ -3034,7 +3062,7 @@ async function _applyLeverage(
   throw new Error("no valid leverage for this symbol");
 }
 
-async function _flatten(
+export async function _flatten(
   client: BinanceFuturesClient,
   symbol: string,
   direction: "LONG" | "SHORT",
@@ -3131,49 +3159,97 @@ async function _marketEntry(
   throw new Error("market entry failed");
 }
 
-async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
-  DIAG.trade.attempts += 1;
-  DIAG.trade.last_exec_ts = nowMs();
+export interface TradeDone {
+  entry: number;
+  sl: number;
+  tp: number;
+  qty: string;
+  leverage: number;
+  hedge: boolean;
+  testnet: boolean;
+  orderIds: Record<string, unknown>;
+}
+
+export interface TradeCtx {
+  client: BinanceFuturesClient;
+  isUser: boolean;
+  liveCount: () => number;
+  dayPnl: () => number;
+  abort: (reason: string) => void;
+  fail: (reason: string) => void;
+  alert: (text: string) => void;
+  done: (r: TradeDone) => void;
+}
+
+function _adminCtx(sig: SignalRecord): TradeCtx {
+  return {
+    client: getClient(),
+    isUser: false,
+    liveCount: () =>
+      STATE.signals.filter(
+        (x) => x.order_ids && Object.keys(x.order_ids).length > 0 && x.status === "OPEN" && x.id !== sig.id
+      ).length,
+    dayPnl: () => {
+      const cutoff = nowMs() - 86_400_000;
+      return STATE.signals
+        .filter((x) => x.order_ids && Object.keys(x.order_ids).length > 0 && x.closed_ts && x.closed_ts > cutoff)
+        .reduce((acc, x) => acc + (x.pnl_usdt || 0), 0);
+    },
+    abort: (reason) => _abortTrade(sig, reason),
+    fail: (reason) => _markAutoFailed(sig.id, reason),
+    alert: (text) => _notify(text),
+    done: (r) => {
+      for (const x of STATE.signals) {
+        if (x.id === sig.id) {
+          x.entry = r.entry;
+          x.sl = r.sl;
+          x.tp = r.tp;
+          x.qty = r.qty;
+          x.leverage = r.leverage;
+          x.testnet = r.testnet;
+          x.hedge = r.hedge;
+          x.exec_ts = nowMs();
+          delete x.exec_error;
+          x.order_ids = r.orderIds;
+        }
+      }
+      saveJson(F_SIGNALS, STATE.signals);
+    },
+  };
+}
+
+export async function _runTrade(sig: SignalRecord, S: Settings, ctx: TradeCtx = _adminCtx(sig)): Promise<void> {
+  if (!ctx.isUser) {
+    DIAG.trade.attempts += 1;
+    DIAG.trade.last_exec_ts = nowMs();
+  }
 
   const symbol = sig.symbol;
   const direction = sig.direction;
   const long_ = direction === "LONG";
   const base = stripUsdt(symbol);
   const closeSide = long_ ? "SELL" : "BUY";
-  const client = getClient();
+  const client = ctx.client;
   const mode = client.testnet ? "testnet" : "LIVE";
 
   if (!client.hasKeys()) {
-    _abortTrade(sig, `no API key/secret set for ${mode} mode`);
+    ctx.abort(`no API key/secret set for ${mode} mode`);
     return;
   }
 
-  const cutoff = nowMs() - 86_400_000;
-  const live = STATE.signals.filter(
-    (s) => s.order_ids && Object.keys(s.order_ids).length > 0 && s.status === "OPEN" && s.id !== sig.id
-  );
-  const dayPnl = STATE.signals
-    .filter(
-      (s) =>
-        s.order_ids &&
-        Object.keys(s.order_ids).length > 0 &&
-        s.closed_ts &&
-        s.closed_ts > cutoff
-    )
-    .reduce((acc, s) => acc + (s.pnl_usdt || 0), 0);
-
-  if (live.length >= S.max_open_positions) {
-    _abortTrade(sig, "max open positions reached");
+  const dayPnl = ctx.dayPnl();
+  if (ctx.liveCount() >= S.max_open_positions) {
+    ctx.abort("max open positions reached");
     return;
   }
   if (S.daily_loss_limit_usdt > 0 && dayPnl <= -Number(S.daily_loss_limit_usdt)) {
-    _abortTrade(sig, "daily loss limit reached");
+    ctx.abort("daily loss limit reached");
     return;
   }
 
   const flt = await _symbolFilters(client, symbol);
   if (!flt) {
-    _abortTrade(sig, `${symbol} is not tradable on ${mode}`);
+    ctx.abort(`${symbol} is not tradable on ${mode}`);
     return;
   }
 
@@ -3183,7 +3259,7 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
   try {
     const existingQty = await _positionQty(client, symbol, hedge ? direction : null);
     if (existingQty > 0) {
-      _abortTrade(sig, `exchange already has an open ${symbol} position (${existingQty})`);
+      ctx.abort(`exchange already has an open ${symbol} position (${existingQty})`);
       return;
     }
   } catch (e) {
@@ -3197,11 +3273,11 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
   const slRef = Number(sig.sl);
   const refRisk = Math.abs(entryRef - slRef);
   if (!Number.isFinite(mark) || mark <= 0 || entryRef <= 0 || refRisk <= 0) {
-    _abortTrade(sig, "invalid price data");
+    ctx.abort("invalid price data");
     return;
   }
   if (!client.testnet && Math.abs(mark - entryRef) > 0.5 * refRisk) {
-    _abortTrade(sig, "price moved too far from the signal entry");
+    ctx.abort("price moved too far from the signal entry");
     return;
   }
 
@@ -3232,8 +3308,7 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
   const qtyNum = Number(qtyStr);
   const notional = qtyNum * mark;
   if (qtyNum < Number(flt.min_qty) || notional < Number(flt.min_notional)) {
-    _abortTrade(
-      sig,
+    ctx.abort(
       `size too small (notional ${notional.toFixed(2)} < min ${flt.min_notional}); raise margin or leverage`
     );
     return;
@@ -3252,7 +3327,7 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
     log.warning("balance check failed:", e);
   }
   if (avail !== null && avail < need * 1.05) {
-    _abortTrade(sig, `insufficient margin (need ~${need.toFixed(2)} USDT, available ${avail.toFixed(2)})`);
+    ctx.abort(`insufficient margin (need ~${need.toFixed(2)} USDT, available ${avail.toFixed(2)})`);
     return;
   }
 
@@ -3262,7 +3337,7 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
   const slNum = Number(slPx);
   const tpNum = Number(tpPx);
   if ((long_ && !(slNum < mark && mark < tpNum)) || (!long_ && !(tpNum < mark && mark < slNum))) {
-    _abortTrade(sig, "stop/target too close to the market price");
+    ctx.abort("stop/target too close to the market price");
     return;
   }
 
@@ -3312,48 +3387,41 @@ async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
   } catch (e) {
     const errMsg = e instanceof Error ? e.message : String(e);
     log.error("auto-trade failed for", symbol, errMsg);
-    DIAG.trade.failures += 1;
-    DIAG.trade.last_error = `${symbol}: ${errMsg}`.slice(0, 200);
-    recordDiagnostic("binance", "error", `Auto-trade failed: ${errMsg}`, symbol);
+    if (!ctx.isUser) {
+      DIAG.trade.failures += 1;
+      DIAG.trade.last_error = `${symbol}: ${errMsg}`.slice(0, 200);
+      recordDiagnostic("binance", "error", `Auto-trade failed: ${errMsg}`, symbol);
+    }
     if (!entered) throw e;
     try {
       await _flatten(client, symbol, direction, hedge, qtyFilled, flt.step);
-      _notify(`🆘 EMERGENCY CLOSE ${escHtml(base)}: protective order failed - ${escHtml(errMsg)}`);
+      ctx.alert(`🆘 EMERGENCY CLOSE ${escHtml(base)}: protective order failed - ${escHtml(errMsg)}`);
     } catch (closeExc) {
       const cMsg = closeExc instanceof Error ? closeExc.message : String(closeExc);
       log.critical("CRITICAL: position may be unprotected for", symbol, cMsg);
       recordDiagnostic("binance", "error", `CRITICAL emergency close failed: ${cMsg}`, symbol);
-      _notify(
+      ctx.alert(
         `🆘 CRITICAL: ${escHtml(base)} may be OPEN WITHOUT SL/TP. Check Binance immediately.\n${escHtml(cMsg)}`
       );
     }
-    _markAutoFailed(sig.id, errMsg);
+    ctx.fail(errMsg);
     return;
   }
 
   const avg = Number(entryOrder.avgPrice || 0) || mark;
-  for (const s of STATE.signals) {
-    if (s.id === sig.id) {
-      s.entry = round8(avg);
-      s.sl = Number(slPx);
-      s.tp = Number(tpPx);
-      s.qty = qtyFilled;
-      s.leverage = lev;
-      s.testnet = client.testnet;
-      s.hedge = hedge;
-      s.exec_ts = nowMs();
-      delete s.exec_error;
-      s.order_ids = {
-        entry: entryOrder.orderId,
-        sl: slOrder.algoId,
-        tp: tpOrder.algoId,
-      };
-    }
-  }
-  saveJson(F_SIGNALS, STATE.signals);
-  DIAG.trade.successes += 1;
+  ctx.done({
+    entry: round8(avg),
+    sl: Number(slPx),
+    tp: Number(tpPx),
+    qty: qtyFilled,
+    leverage: lev,
+    hedge,
+    testnet: client.testnet,
+    orderIds: { entry: entryOrder.orderId, sl: slOrder.algoId, tp: tpOrder.algoId },
+  });
+  if (!ctx.isUser) DIAG.trade.successes += 1;
   log.info(
-    `auto-trade opened ${base} ${direction} qty=${qtyFilled} ${lev}x entry ${fmtPx(avg)} SL ${fmtPx(slPx)} TP ${fmtPx(tpPx)} (${mode})`
+    `auto-trade opened ${base} ${direction} qty=${qtyFilled} ${lev}x entry ${fmtPx(avg)} SL ${fmtPx(slPx)} TP ${fmtPx(tpPx)} (${mode}${ctx.isUser ? ", user" : ""})`
   );
 }
 
@@ -3378,7 +3446,7 @@ async function _executeTrade(sig: SignalRecord): Promise<void> {
   });
 }
 
-function _algoHit(order: any): boolean {
+export function _algoHit(order: any): boolean {
   if (!order) return false;
   if (_ALGO_HIT.has(order.algoStatus)) return true;
   const ap = Number(order.actualPrice || 0);
@@ -3575,6 +3643,7 @@ export function getStatus() {
     open_count: openSignals().length,
     max_active_signals: S.max_active_signals,
     auto_trade_enabled: S.auto_trade_enabled,
+    users_auto_trade_enabled: S.users_auto_trade_enabled,
     testnet: S.testnet,
     keys_ok: new BinanceFuturesClient(Boolean(S.testnet)).hasKeys(),
   };

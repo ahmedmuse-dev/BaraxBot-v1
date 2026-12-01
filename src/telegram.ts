@@ -164,6 +164,9 @@ function _handleMessage(msg: any): void {
 
 export async function pollLoop(): Promise<void> {
   APP.setNotifier(broadcast);
+  APP.setDirectNotifier((chatId, text) => {
+    void send(chatId, text);
+  });
   void _setMenuButton();
   let offset = 0;
   log.info("telegram poll loop starting");

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import express, { type Request, type Response } from "express";
 import * as APP from "./engine.js";
+import * as MU from "./multiuser.js";
 
 const DEV_BYPASS_CHAT_ID = (process.env.BARAX_DEV_CHAT_ID || "").trim() || null;
 const INDEX_HTML_PATH = path.join(process.cwd(), "public", "index.html");
@@ -42,7 +43,7 @@ export function validateInitData(initData: string, maxAgeS = 86400) {
   };
 }
 
-function authenticate(req: Request): { chatId: string | null; isAdmin: boolean } {
+function authenticate(req: Request): { chatId: string | null; isAdmin: boolean; approved: boolean } {
   const headerInit = req.header("X-Init-Data") || "";
   const queryInit = typeof req.query.init_data === "string" ? req.query.init_data : "";
   const initData = headerInit || queryInit;
@@ -55,18 +56,19 @@ function authenticate(req: Request): { chatId: string | null; isAdmin: boolean }
     return {
       chatId: APP.TELEGRAM_ADMIN_ID || "local-preview",
       isAdmin: true,
+      approved: true,
     };
   }
   if (!identity) {
-    return { chatId: null, isAdmin: false };
+    return { chatId: null, isAdmin: false, approved: false };
   }
   const chatId = identity.chat_id;
   APP.upsertUser(chatId, identity.name);
   const status = APP.userStatus(chatId);
   if (status !== "approved") {
-    return { chatId, isAdmin: false };
+    return { chatId, isAdmin: false, approved: false };
   }
-  return { chatId, isAdmin: APP.isAdmin(chatId) };
+  return { chatId, isAdmin: APP.isAdmin(chatId), approved: true };
 }
 
 export function createApp() {
@@ -84,28 +86,31 @@ export function createApp() {
   });
 
   app.get("/api/status", (req: Request, res: Response) => {
-    const { chatId, isAdmin } = authenticate(req);
+    const { chatId, isAdmin, approved } = authenticate(req);
     const st = APP.getStatus();
+    const view = chatId && approved && !isAdmin ? MU.userStatusView(chatId, st) : st;
     res.json({
-      ...st,
+      ...view,
       is_admin: isAdmin,
       authenticated: chatId !== null,
+      approved,
     });
   });
 
   app.get("/api/signals", async (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     try {
-      return res.json(await APP.getSignalsLive());
+      const sigs = await APP.getSignalsLive();
+      return res.json(isAdmin ? sigs : MU.userSignals(chatId, sigs));
     } catch (e) {
       return res.status(500).json({ error: e instanceof Error ? e.message : "signals failed" });
     }
   });
 
   app.get("/api/watchlist", async (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     try {
       return res.json(await APP.getWatchlist());
     } catch (e) {
@@ -114,8 +119,8 @@ export function createApp() {
   });
 
   app.get("/api/btc", async (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     try {
       return res.json((await APP.getBtc()) || {});
     } catch (e) {
@@ -124,8 +129,8 @@ export function createApp() {
   });
 
   app.get("/api/chart", async (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     const sid = typeof req.query.id === "string" ? req.query.id : "";
     let data: unknown = null;
     try {
@@ -139,8 +144,8 @@ export function createApp() {
   });
 
   app.get("/api/stats", (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     return res.json(APP.getStats());
   });
 
@@ -172,8 +177,8 @@ export function createApp() {
   });
 
   app.get("/api/discovery", (req: Request, res: Response) => {
-    const { chatId } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
     return res.json(APP.DISCOVERY_STATE);
   });
 
@@ -204,8 +209,8 @@ export function createApp() {
   });
 
   app.get("/api/stream", (req: Request, res: Response) => {
-    const { chatId, isAdmin } = authenticate(req);
-    if (!chatId) return res.status(401).json({ error: "unauthorized" });
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -234,20 +239,23 @@ export function createApp() {
           APP.getWatchlist(),
           APP.getBtc().catch(() => null),
         ]);
+        const st0 = APP.getStatus();
         const status = {
-          ...APP.getStatus(),
+          ...(isAdmin ? st0 : MU.userStatusView(chatId, st0)),
           is_admin: isAdmin,
           authenticated: true,
+          approved: true,
         };
         const stats = APP.getStats();
         sendEvent("state", {
           reason,
           ts: Date.now(),
           status,
-          signals,
+          signals: isAdmin ? signals : MU.userSignals(chatId, signals),
           watchlist,
           stats,
           btc,
+          me: isAdmin ? undefined : MU.getMe(chatId),
         });
       } catch {
         // Ignore transient upstream error on push tick
@@ -284,7 +292,7 @@ export function createApp() {
   app.get("/api/users", (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
-    return res.json(APP.getUsers());
+    return res.json(MU.adminUsersView());
   });
 
   app.post("/api/settings", (req: Request, res: Response) => {
@@ -301,6 +309,49 @@ export function createApp() {
     const status = String(req.body?.status || "");
     const ok = APP.setUserStatus(target, status);
     return res.json({ ok });
+  });
+
+  app.post("/api/users/:id/allow", (req: Request, res: Response) => {
+    const { isAdmin } = authenticate(req);
+    if (!isAdmin) return res.status(403).json({ error: "forbidden" });
+    const ok = MU.adminSetAllow(String(req.params.id || ""), Boolean(req.body?.allow));
+    return res.json({ ok });
+  });
+
+  app.get("/api/me", (req: Request, res: Response) => {
+    const { chatId, approved } = authenticate(req);
+    if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
+    return res.json(MU.getMe(chatId));
+  });
+
+  app.post("/api/me/trade", (req: Request, res: Response) => {
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved || isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(MU.setMyTrade(chatId, Boolean(req.body?.enabled)));
+  });
+
+  app.post("/api/me/settings", (req: Request, res: Response) => {
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved || isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(MU.setMySettings(chatId, req.body));
+  });
+
+  app.post("/api/me/keys", async (req: Request, res: Response) => {
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved || isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(await MU.saveMyKeys(chatId, String(req.body?.key || ""), String(req.body?.secret || "")));
+  });
+
+  app.delete("/api/me/keys", (req: Request, res: Response) => {
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved || isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(MU.deleteMyKeys(chatId));
+  });
+
+  app.post("/api/me/test", async (req: Request, res: Response) => {
+    const { chatId, isAdmin, approved } = authenticate(req);
+    if (!chatId || !approved || isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(await MU.testMyKeys(chatId));
   });
 
   app.use((_req: Request, res: Response) => {
