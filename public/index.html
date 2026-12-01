@@ -223,33 +223,32 @@
   .u-sum div{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center;min-width:0;}
   .u-sum b{display:block;font-size:clamp(15px,4.6vw,19px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .u-sum span{display:block;margin-top:2px;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);}
-  .ucard{position:relative;border:1px solid var(--line);background:linear-gradient(180deg,rgba(15,33,71,.75),rgba(8,18,40,.85));border-radius:18px;padding:14px 14px 12px 17px;margin-bottom:12px;overflow:hidden;}
+  .ucard{position:relative;border:1px solid var(--line);background:linear-gradient(180deg,rgba(15,33,71,.75),rgba(8,18,40,.85));border-radius:16px;padding:10px 12px 10px 15px;margin-bottom:8px;overflow:hidden;}
   .ucard:last-child{margin-bottom:0;}
   .ucard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line2);}
   .ucard.approved::before{background:var(--green);} .ucard.pending::before{background:var(--amber);} .ucard.blocked::before{background:var(--red);}
-  .ucard.pending{border-color:rgba(255,181,68,.4);box-shadow:0 0 0 1px rgba(255,181,68,.12);}
-  .u-top{display:flex;align-items:center;gap:12px;}
-  .ucard .av{width:44px;height:44px;font-size:17px;}
+  .ucard.pending{border-color:rgba(255,181,68,.4);}
+  .u-top{display:flex;align-items:center;gap:10px;}
+  .ucard .av{width:34px;height:34px;font-size:14px;}
   .ucard.pending .av{background:linear-gradient(135deg,#ffb544,#ff8a1f);} .ucard.blocked .av{background:linear-gradient(135deg,#ff5d73,#b32a40);}
-  .u-id{min-width:0;flex:1;} .u-id b{display:block;font-size:16px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .u-id small{display:flex;align-items:center;gap:6px;margin-top:3px;color:var(--dim);font-size:11.5px;font-weight:600;flex-wrap:wrap;}
-  .u-id .uid{cursor:pointer;padding:1px 7px;border-radius:99px;background:rgba(143,164,207,.12);color:var(--sub);font-variant-numeric:tabular-nums;}
-  .u-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;}
-  .u-badges .pill{padding:3px 9px;font-size:10.5px;}
-  .u-stats{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:8px;margin-top:12px;}
-  .u-stats div{background:rgba(4,9,22,.42);border:1px solid var(--line);border-radius:12px;padding:8px 10px;min-width:0;}
-  .u-stats span{display:block;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);}
-  .u-stats b{display:block;margin-top:2px;font-size:clamp(13px,3.8vw,15.5px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .u-stats small{display:block;margin-top:1px;font-size:10.5px;color:var(--dim);font-weight:600;}
-  .u-wr{height:4px;border-radius:99px;background:var(--line);margin-top:5px;overflow:hidden;} .u-wr i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--green));}
-  .u-ctl{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:9px 12px;border-radius:12px;background:rgba(61,139,255,.07);border:1px solid var(--line);}
-  .u-ctl label{font-size:13px;font-weight:700;min-width:0;} .u-ctl label small{display:block;font-size:11px;font-weight:500;color:var(--dim);}
-  .u-act{display:flex;gap:8px;margin-top:12px;}
-  .u-act button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;font-size:13px;font-weight:800;cursor:pointer;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);}
-  .u-act button.ok{color:var(--green);border-color:rgba(31,209,139,.4);background:rgba(31,209,139,.1);}
-  .u-act button.no{color:var(--red);border-color:rgba(255,93,115,.4);background:rgba(255,93,115,.08);}
-  .u-act button:active{transform:scale(.97);}
-
+  .u-id{min-width:0;flex:1;} .u-id b{display:block;font-size:14.5px;font-weight:800;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .u-id small{display:flex;align-items:center;gap:6px;margin-top:2px;color:var(--dim);font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;}
+  .u-id .uid{cursor:pointer;color:var(--sub);font-variant-numeric:tabular-nums;}
+  .ucard .pill{padding:3px 8px;font-size:10.5px;}
+  .u-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;}
+  .u-badges .pill{padding:2px 8px;font-size:10px;}
+  .u-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px;}
+  .u-stats div{display:flex;align-items:baseline;justify-content:space-between;gap:6px;background:rgba(4,9,22,.42);border:1px solid var(--line);border-radius:10px;padding:6px 9px;min-width:0;}
+  .u-stats span{font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);}
+  .u-stats b{font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .u-foot{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(38,67,131,.45);}
+  .u-foot label{font-size:12.5px;font-weight:700;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .u-foot .toggle{width:42px;height:24px;} .u-foot .toggle i{width:18px;height:18px;} .u-foot .toggle.on i{left:21px;}
+  .u-foot .sp{flex:1;}
+  .u-foot button{display:flex;align-items:center;justify-content:center;gap:5px;padding:6px 12px;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);flex:none;}
+  .u-foot button.ok{color:var(--green);border-color:rgba(31,209,139,.4);background:rgba(31,209,139,.1);}
+  .u-foot button.no{color:var(--red);border-color:rgba(255,93,115,.4);background:rgba(255,93,115,.08);}
+  .u-foot button:active{transform:scale(.97);}
   .card.col .card-h{margin:0;cursor:pointer;user-select:none;}
   .card.col.open .card-h{margin-bottom:12px;}
   .card.col .card-b{display:none;} .card.col.open .card-b{display:block;}
@@ -1017,24 +1016,23 @@ async function renderUsers(m) {
     const pnl = Number(u.pnl_usdt) || 0, wr = u.win_rate;
     const live = ap && u.allow_auto && u.auto_enabled && u.has_keys;
     const badges = [
-      u.has_keys ? `<span class="pill open">${ic('check','sm')}API keys</span>` : `<span class="pill mute">No keys</span>`,
+      u.has_keys ? `<span class="pill open">${ic('check','sm')}Keys</span>` : `<span class="pill mute">No keys</span>`,
       live ? `<span class="pill tp">${ic('bolt2','sm')}Auto ON</span>` : `<span class="pill mute">Auto OFF</span>`,
-      ap ? (u.allow_auto ? `<span class="pill tp">LIVE allowed</span>` : `<span class="pill warn">LIVE closed</span>`) : '',
       u.open ? `<span class="pill open">${u.open} open</span>` : ''
     ].join('');
     const stats = ap ? `<div class="u-stats">
-      <div><span>PnL</span><b class="${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}</b><small>USDT</small></div>
-      <div><span>Win rate</span><b>${wr != null ? wr + '%' : '—'}</b><div class="u-wr"><i style="width:${wr != null ? Math.max(0, Math.min(100, wr)) : 0}%"></i></div></div>
-      <div><span>Trades</span><b>${u.trades || 0}</b><small>closed</small></div></div>` : '';
-    const ctl = ap ? `<div class="u-ctl"><label>Auto-trade (LIVE)<small>${u.allow_auto ? 'User may trade live' : 'Closed for this user'}</small></label>
-      <div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}"><i></i></div></div>` : '';
-    const acts = `<div class="u-act">${!ap ? `<button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>` : ''}${u.status !== 'blocked' ? `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>` : ''}</div>`;
+      <div><span>PnL</span><b class="${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}</b></div>
+      <div><span>Win</span><b>${wr != null ? wr + '%' : '—'}</b></div>
+      <div><span>Trades</span><b>${u.trades || 0}</b></div></div>` : '';
+    const tg1 = ap ? `<label>Auto-trade LIVE</label><div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}"><i></i></div>` : '<span class="sp"></span>';
+    const acts = `${!ap ? `<button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>` : ''}${u.status !== 'blocked' ? `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>` : ''}`;
     return `<div class="ucard ${esc(u.status)}">
       <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">ID ${esc(id)}</span>${u.joined_ts ? '<span>' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
+        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">${esc(id)}</span>${u.joined_ts ? '<span>· ' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
         <span class="pill ${cls}">${esc(u.status)}</span></div>
       <div class="u-badges">${badges}</div>
-      ${stats}${ctl}${acts}
+      ${stats}
+      <div class="u-foot">${tg1}${acts}</div>
     </div>`;
   }).join('') : `<div class="empty">${ic('users')}No users here.</div>`;
   m.innerHTML = h + '</div>';
