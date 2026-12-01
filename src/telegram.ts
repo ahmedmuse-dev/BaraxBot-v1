@@ -43,11 +43,11 @@ async function _api(method: string, payload: Record<string, unknown> = {}, timeo
   }
 }
 
-function _webappKeyboard() {
-  if (!APP.WEBAPP_URL) return undefined;
-  return {
-    inline_keyboard: [[{ text: "🌐 Open BaraxBot", web_app: { url: APP.WEBAPP_URL } }]],
-  };
+async function _setMenuButton(): Promise<void> {
+  if (!APP.WEBAPP_URL) return;
+  await _api("setChatMenuButton", {
+    menu_button: { type: "web_app", text: "Open Bot", web_app: { url: APP.WEBAPP_URL } },
+  });
 }
 
 export async function send(
@@ -72,7 +72,7 @@ export function broadcast(text: string): void {
   if (APP.TELEGRAM_ADMIN_ID) targets.add(APP.TELEGRAM_ADMIN_ID);
   for (const chatId of targets) {
     if (chatId === APP.TELEGRAM_ADMIN_ID || users[chatId]?.status === "approved") {
-      void send(chatId, text, _webappKeyboard());
+      void send(chatId, text);
     }
   }
 }
@@ -84,7 +84,6 @@ function _answerCallback(callbackId: string, text = ""): void {
 function _handleStart(chatId: string, name: string): void {
   const user = APP.upsertUser(chatId, name);
   const status = user.status;
-  const kb = _webappKeyboard();
   const safeName = APP.escHtml(name || "trader");
   if (status === "approved") {
     void send(
@@ -92,8 +91,7 @@ function _handleStart(chatId: string, name: string): void {
       `👋 Welcome back, ${safeName}!\n\n` +
         `BaraxBot scans Binance USDⓈ-M Futures for clean scalping setups ` +
         `and sends you a message the moment one opens or closes.\n\n` +
-        `Tap below to open your dashboard.`,
-      kb
+        `Tap Open Bot below to open your dashboard.`
     );
   } else if (status === "pending") {
     void send(
@@ -138,7 +136,7 @@ function _handleCallback(cb: any): void {
   if (action === "appr") {
     APP.setUserStatus(target, "approved");
     _answerCallback(callbackId, "Approved.");
-    void send(target, "✅ You've been approved! Tap below to open your dashboard.", _webappKeyboard());
+    void send(target, "✅ You've been approved! Tap Open Bot below to open your dashboard.");
   } else if (action === "blk") {
     APP.setUserStatus(target, "blocked");
     _answerCallback(callbackId, "Blocked.");
@@ -161,11 +159,12 @@ function _handleMessage(msg: any): void {
     _handleStart(chatId, name);
     return;
   }
-  void send(chatId, "Use the dashboard below for settings, stats and live signals.", _webappKeyboard());
+  void send(chatId, "Tap Open Bot below for settings, stats and live signals.");
 }
 
 export async function pollLoop(): Promise<void> {
   APP.setNotifier(broadcast);
+  void _setMenuButton();
   let offset = 0;
   log.info("telegram poll loop starting");
   while (true) {
