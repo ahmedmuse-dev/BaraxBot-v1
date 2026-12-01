@@ -46,6 +46,11 @@ export const log = {
   critical: (...args: unknown[]) => { console.error("[barax CRITICAL]", ...args); },
 };
 
+log.info(`[BOOT] DATA_DIR=${DATA_DIR}`);
+if (process.env.RENDER && !process.env.DATA_DIR) {
+  log.warning("[BOOT] DATA_DIR is not set: signals and settings are lost on every Render restart/deploy. Attach a persistent disk and set DATA_DIR to its mount path.");
+}
+
 export function nowMs(): number {
   return Date.now();
 }
@@ -739,6 +744,7 @@ export interface Candle {
 const _UNIVERSE_CACHE = { ts: 0, symbols: new Set<string>() };
 const _KLINE_CACHE = new Map<string, { ts: number; candles: Candle[] }>();
 const _KLINE_TTL: Record<string, number> = { "1m": 15, "5m": 45, "15m": 120, "1h": 300, "1d": 1800 };
+const _INTERVAL_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "1d": 86_400_000 };
 
 export async function universeSymbols(force = false): Promise<Set<string>> {
   const nowSec = Date.now() / 1000;
@@ -779,7 +785,11 @@ export async function fetchKlines(symbol: string, interval: string, limit = 150)
   const nowSec = Date.now() / 1000;
   const cached = _KLINE_CACHE.get(key);
   if (cached && nowSec - cached.ts < ttl && cached.candles.length >= limit) {
-    return cached.candles.slice(-limit);
+    // A candle that was still forming when cached must not be reused once it has closed
+    const lastC = cached.candles[cached.candles.length - 1];
+    const closeAt = lastC ? lastC.time + (_INTERVAL_MS[interval] ?? 60_000) : 0;
+    const closedSinceFetch = Boolean(lastC) && cached.ts * 1000 < closeAt && Date.now() >= closeAt;
+    if (!closedSinceFetch) return cached.candles.slice(-limit);
   }
   const raw = await MARKET.klines(symbol, interval, Math.max(limit, 120));
   const candles: Candle[] = raw.map((row: any[]) => ({
@@ -1318,6 +1328,16 @@ export interface SignalRecord {
   testnet?: boolean;
   hedge?: boolean;
   exec_ts?: number;
+}
+
+export function fmtPx(p: number | string): string {
+  const n = Number(p);
+  if (!Number.isFinite(n)) return String(p);
+  const a = Math.abs(n);
+  if (a >= 1000) return n.toFixed(2);
+  if (a >= 1) return n.toFixed(4);
+  if (a >= 0.01) return n.toFixed(5);
+  return n.toFixed(7);
 }
 
 function round8(n: number): number {
@@ -1934,12 +1954,7 @@ export function addSignal(sig: SignalRecord): void {
     STATE.signals = STATE.signals.slice(-500);
   }
   saveJson(F_SIGNALS, STATE.signals);
-  _notify(
-    `🟢 NEW SIGNAL — ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}\n` +
-      `Entry: ${sig.entry}  SL: ${sig.sl}  TP: ${sig.tp}\n` +
-      `R:R ${sig.rr.toFixed(2)}  Score ${sig.score}/100  Setup: ${escHtml(sig.setup)}` +
-      (sig.htf_1h ? `  (1H: ${escHtml(sig.htf_1h)} · ADX ${sig.adx_15m ?? "—"})` : "")
-  );
+  _notify(`🚨 New signal ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
   if (sig.auto_trade) {
     void _executeTrade(sig);
   }
@@ -1972,12 +1987,9 @@ export function closeSignal(
       if (s.order_ids && Object.keys(s.order_ids).length > 0) {
         void _cancelProtectiveOrders(s.symbol, s.testnet);
       }
-      const emoji = status === "TP" ? "✅" : status === "SL" ? "🛑" : "⚪";
-      const pnlStr = `${(s.pnl_pct ?? 0) >= 0 ? "+" : ""}${(s.pnl_pct ?? 0).toFixed(2)}%`;
-      _notify(
-        `${emoji} CLOSED — ${escHtml(stripUsdt(s.symbol))} ${escHtml(s.direction)} ` +
-          `[${escHtml(status)}] PnL ${pnlStr} ${escHtml(reason)}`.trim()
-      );
+      log.info("signal closed", s.symbol, status, reason);
+      const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${status}`;
+      _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
       emitUpdate("signal_close");
       return s;
     }
@@ -2064,6 +2076,16 @@ async function _refreshEntry(cand: SignalRecord, S: Settings): Promise<SignalRec
   cand.tp = round8(long_ ? mark + risk * S.min_rr : mark - risk * S.min_rr);
   cand.rr = S.min_rr;
   return cand;
+}
+
+async function _exchangeHasPosition(symbol: string): Promise<boolean> {
+  try {
+    const client = getClient();
+    if (!client.hasKeys()) return false;
+    return (await _positionQty(client, symbol, null)) > 0;
+  } catch {
+    return false;
+  }
 }
 
 let _scanRunning = false;
@@ -2642,6 +2664,11 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       if (openSyms.has(cand.symbol) || inCooldown(cand.symbol, S) || _wasBarSent(cand.symbol, cand.direction, item.barTs)) {
         continue;
       }
+      if (S.auto_trade_enabled && (await _exchangeHasPosition(cand.symbol))) {
+        rejected.cooldown_or_open += 1;
+        _markSentBar(cand.symbol, cand.direction, item.barTs);
+        continue;
+      }
       const refreshed = await _refreshEntry(cand, S);
       if (!refreshed) {
         rejected.rr_or_sl += 1;
@@ -2889,9 +2916,6 @@ function _abortTrade(sig: SignalRecord, reason: unknown): void {
   DIAG.trade.last_error = `${sig.symbol}: ${msg}`.slice(0, 200);
   recordDiagnostic("binance", "warn", `Auto-trade skipped: ${msg}`, sig.symbol);
   _markAutoFailed(sig.id, msg);
-  _notify(
-    `⚠️ Auto-trade skipped ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}: ${escHtml(msg)}`
-  );
 }
 
 async function _cancelProtectiveOrders(symbol: string, testnet?: boolean): Promise<void> {
@@ -2993,801 +3017,4 @@ async function _flatten(
     params.reduceOnly = "true";
   }
 
-  let last: unknown = null;
-  for (let i = 0; i < 3; i++) {
-    try {
-      await client.newOrder(params);
-      return;
-    } catch (e) {
-      if (e instanceof BinanceError && e.code === -2022) return;
-      last = e;
-      await sleep(1000);
-    }
-  }
-  throw last;
-}
-
-async function _marketEntry(
-  client: BinanceFuturesClient,
-  sig: SignalRecord,
-  qtyStr: string,
-  hedge: boolean
-): Promise<[any, boolean]> {
-  const direction = sig.direction;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const params: Record<string, unknown> = {
-      symbol: sig.symbol,
-      side: direction === "LONG" ? "BUY" : "SELL",
-      type: "MARKET",
-      quantity: qtyStr,
-      newOrderRespType: "RESULT",
-    };
-    if (hedge) params.positionSide = direction;
-    try {
-      const res = await client.newOrder(params);
-      return [res, hedge];
-    } catch (e) {
-      if (e instanceof BinanceError && e.code === -4061 && attempt === 0) {
-        hedge = !hedge;
-        continue;
-      }
-      if (e instanceof BinanceError && e.ambiguous) {
-        let held = 0;
-        try {
-          held = await _positionQty(client, sig.symbol, hedge ? direction : null);
-        } catch {
-          held = 0;
-        }
-        if (held > 0) {
-          return [{ executedQty: String(held) }, hedge];
-        }
-      }
-      throw e;
-    }
-  }
-  throw new Error("market entry failed");
-}
-
-async function _runTrade(sig: SignalRecord, S: Settings): Promise<void> {
-  DIAG.trade.attempts += 1;
-  DIAG.trade.last_exec_ts = nowMs();
-
-  const symbol = sig.symbol;
-  const direction = sig.direction;
-  const long_ = direction === "LONG";
-  const base = stripUsdt(symbol);
-  const closeSide = long_ ? "SELL" : "BUY";
-  const client = getClient();
-  const mode = client.testnet ? "testnet" : "LIVE";
-
-  if (!client.hasKeys()) {
-    _abortTrade(sig, `no API key/secret set for ${mode} mode`);
-    return;
-  }
-
-  const cutoff = nowMs() - 86_400_000;
-  const live = STATE.signals.filter(
-    (s) => s.order_ids && Object.keys(s.order_ids).length > 0 && s.status === "OPEN" && s.id !== sig.id
-  );
-  const dayPnl = STATE.signals
-    .filter(
-      (s) =>
-        s.order_ids &&
-        Object.keys(s.order_ids).length > 0 &&
-        s.closed_ts &&
-        s.closed_ts > cutoff
-    )
-    .reduce((acc, s) => acc + (s.pnl_usdt || 0), 0);
-
-  if (live.length >= S.max_open_positions) {
-    _abortTrade(sig, "max open positions reached");
-    return;
-  }
-  if (S.daily_loss_limit_usdt > 0 && dayPnl <= -Number(S.daily_loss_limit_usdt)) {
-    _abortTrade(sig, "daily loss limit reached");
-    return;
-  }
-
-  const flt = await _symbolFilters(client, symbol);
-  if (!flt) {
-    _abortTrade(sig, `${symbol} is not tradable on ${mode}`);
-    return;
-  }
-
-  let hedge = await _isHedge(client);
-
-  // Guard against double-entering an already-open exchange position on the same symbol
-  try {
-    const existingQty = await _positionQty(client, symbol, hedge ? direction : null);
-    if (existingQty > 0) {
-      _abortTrade(sig, `exchange already has an open ${symbol} position (${existingQty})`);
-      return;
-    }
-  } catch (e) {
-    if (e instanceof BinanceError && e.code !== null && _AUTH_ERRORS.has(e.code)) {
-      throw e;
-    }
-  }
-
-  const mark = Number((await client.markPrice(symbol)).markPrice);
-  const entryRef = Number(sig.entry);
-  const slRef = Number(sig.sl);
-  const refRisk = Math.abs(entryRef - slRef);
-  if (!Number.isFinite(mark) || mark <= 0 || entryRef <= 0 || refRisk <= 0) {
-    _abortTrade(sig, "invalid price data");
-    return;
-  }
-  if (!client.testnet && Math.abs(mark - entryRef) > 0.5 * refRisk) {
-    _abortTrade(sig, "price moved too far from the signal entry");
-    return;
-  }
-
-  const ratio = mark / entryRef;
-  const slF = slRef * ratio;
-  const tpF = Number(sig.tp) * ratio;
-  const stopDistance = Math.abs(mark - slF);
-
-  try {
-    await client.setMarginType(symbol, "ISOLATED");
-  } catch (e) {
-    if (e instanceof BinanceError && e.code !== null && _AUTH_ERRORS.has(e.code)) {
-      throw e;
-    }
-    if (!(e instanceof BinanceError && e.code === -4046)) {
-      log.info("margin type", symbol, e);
-    }
-  }
-  const lev = await _applyLeverage(client, symbol, Math.trunc(S.leverage));
-
-  const rawQty = S.sizing_by_margin
-    ? (Number(S.margin_usdt) * lev) / mark
-    : Number(S.risk_usdt) / stopDistance;
-  let qtyStr = _quantize(rawQty, flt.step, "down");
-  if (flt.max_qty && Number(qtyStr) > Number(flt.max_qty)) {
-    qtyStr = _quantize(flt.max_qty, flt.step, "down");
-  }
-  const qtyNum = Number(qtyStr);
-  const notional = qtyNum * mark;
-  if (qtyNum < Number(flt.min_qty) || notional < Number(flt.min_notional)) {
-    _abortTrade(
-      sig,
-      `size too small (notional ${notional.toFixed(2)} < min ${flt.min_notional}); raise margin or leverage`
-    );
-    return;
-  }
-
-  const need = notional / lev;
-  let avail: number | null = null;
-  try {
-    const rows = await client.accountBalance();
-    const row = rows.find((b: any) => b.asset === "USDT");
-    avail = row ? Number(row.availableBalance || 0) : null;
-  } catch (e) {
-    if (e instanceof BinanceError && e.code !== null && _AUTH_ERRORS.has(e.code)) {
-      throw e;
-    }
-    log.warning("balance check failed:", e);
-  }
-  if (avail !== null && avail < need * 1.05) {
-    _abortTrade(sig, `insufficient margin (need ~${need.toFixed(2)} USDT, available ${avail.toFixed(2)})`);
-    return;
-  }
-
-  const rnd: "down" | "up" = long_ ? "down" : "up";
-  let slPx = _quantize(slF, flt.tick, rnd);
-  let tpPx = _quantize(tpF, flt.tick, rnd);
-  const slNum = Number(slPx);
-  const tpNum = Number(tpPx);
-  if ((long_ && !(slNum < mark && mark < tpNum)) || (!long_ && !(tpNum < mark && mark < slNum))) {
-    _abortTrade(sig, "stop/target too close to the market price");
-    return;
-  }
-
-  let entered = false;
-  let qtyFilled = qtyStr;
-  let entryOrder: any;
-  let slOrder: any;
-  let tpOrder: any;
-
-  try {
-    [entryOrder, hedge] = await _marketEntry(client, sig, qtyStr, hedge);
-    entered = true;
-    const filled = Number(entryOrder.executedQty || qtyStr);
-    if (Number.isFinite(filled) && filled > 0) {
-      qtyFilled = _quantize(filled, flt.step, "down") || qtyStr;
-    }
-
-    // Re-read current mark after entry fill to ensure SL/TP won't trigger -2021 immediately
-    let postMark = mark;
-    try {
-      const m2 = Number((await client.markPrice(symbol)).markPrice);
-      if (Number.isFinite(m2) && m2 > 0) postMark = m2;
-    } catch {
-      // keep mark
-    }
-    if (long_ && Number(slPx) >= postMark) {
-      slPx = _quantize(postMark - Math.max(stopDistance, postMark * 0.002), flt.tick, "down");
-    } else if (!long_ && Number(slPx) <= postMark) {
-      slPx = _quantize(postMark + Math.max(stopDistance, postMark * 0.002), flt.tick, "up");
-    }
-    if (long_ && Number(tpPx) <= postMark) {
-      tpPx = _quantize(postMark + Math.max(stopDistance * S.min_rr, postMark * 0.003), flt.tick, "down");
-    } else if (!long_ && Number(tpPx) >= postMark) {
-      tpPx = _quantize(postMark - Math.max(stopDistance * S.min_rr, postMark * 0.003), flt.tick, "up");
-    }
-
-    const common: Record<string, unknown> = {
-      symbol,
-      side: closeSide,
-      closePosition: "true",
-      workingType: "MARK_PRICE",
-      priceProtect: "TRUE",
-    };
-    if (hedge) common.positionSide = direction;
-    slOrder = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: slPx, ...common });
-    tpOrder = await client.newAlgoOrder({ type: "TAKE_PROFIT_MARKET", triggerPrice: tpPx, ...common });
-  } catch (e) {
-    const errMsg = e instanceof Error ? e.message : String(e);
-    log.error("auto-trade failed for", symbol, errMsg);
-    DIAG.trade.failures += 1;
-    DIAG.trade.last_error = `${symbol}: ${errMsg}`.slice(0, 200);
-    recordDiagnostic("binance", "error", `Auto-trade failed: ${errMsg}`, symbol);
-    if (!entered) throw e;
-    try {
-      await _flatten(client, symbol, direction, hedge, qtyFilled, flt.step);
-      _notify(`🚨 EMERGENCY CLOSE ${escHtml(base)}: protective order failed - ${escHtml(errMsg)}`);
-    } catch (closeExc) {
-      const cMsg = closeExc instanceof Error ? closeExc.message : String(closeExc);
-      log.critical("CRITICAL: position may be unprotected for", symbol, cMsg);
-      recordDiagnostic("binance", "error", `CRITICAL emergency close failed: ${cMsg}`, symbol);
-      _notify(
-        `🚨 CRITICAL: ${escHtml(base)} may be OPEN WITHOUT SL/TP. Check Binance immediately.\n${escHtml(cMsg)}`
-      );
-    }
-    _markAutoFailed(sig.id, errMsg);
-    return;
-  }
-
-  const avg = Number(entryOrder.avgPrice || 0) || mark;
-  for (const s of STATE.signals) {
-    if (s.id === sig.id) {
-      s.entry = round8(avg);
-      s.sl = Number(slPx);
-      s.tp = Number(tpPx);
-      s.qty = qtyFilled;
-      s.leverage = lev;
-      s.testnet = client.testnet;
-      s.hedge = hedge;
-      s.exec_ts = nowMs();
-      delete s.exec_error;
-      s.order_ids = {
-        entry: entryOrder.orderId,
-        sl: slOrder.algoId,
-        tp: tpOrder.algoId,
-      };
-    }
-  }
-  saveJson(F_SIGNALS, STATE.signals);
-  DIAG.trade.successes += 1;
-  _notify(
-    `⚡ AUTO-TRADE opened ${escHtml(base)} ${escHtml(direction)} qty=${qtyFilled} ${lev}x · ` +
-      `entry ${round8(avg)} · SL ${slPx} · TP ${tpPx} (${mode})`
-  );
-}
-
-async function _executeTrade(sig: SignalRecord): Promise<void> {
-  await withTradeLock(async () => {
-    const S = getSettings();
-    if (!S.auto_trade_enabled) {
-      _markAutoFailed(sig.id, "auto-trade disabled");
-      return;
-    }
-    try {
-      await _runTrade(sig, S);
-    } catch (e) {
-      if (e instanceof BinanceError) {
-        _abortTrade(sig, e.message);
-      } else {
-        log.error("auto-trade crashed for", sig.symbol, e);
-        const name = e instanceof Error ? e.name : "Error";
-        _abortTrade(sig, `${name}: ${e}`);
-      }
-    }
-  });
-}
-
-function _algoHit(order: any): boolean {
-  if (!order) return false;
-  if (_ALGO_HIT.has(order.algoStatus)) return true;
-  const ap = Number(order.actualPrice || 0);
-  return Number.isFinite(ap) && ap > 0;
-}
-
-async function _lastPrice(client: BinanceFuturesClient, s: SignalRecord): Promise<number> {
-  try {
-    return Number((await client.markPrice(s.symbol)).markPrice);
-  } catch {
-    return Number(s.entry);
-  }
-}
-
-async function _reconcileSignal(s: SignalRecord): Promise<void> {
-  const client = new BinanceFuturesClient(Boolean(s.testnet ?? true));
-  if (!client.hasKeys()) return;
-  const ids = s.order_ids || {};
-  const oidSl = ids.sl;
-  const oidTp = ids.tp;
-
-  let slO: any = null;
-  let tpO: any = null;
-  try {
-    slO = oidSl ? await client.getAlgoOrder(oidSl) : null;
-    tpO = oidTp ? await client.getAlgoOrder(oidTp) : null;
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    log.debug("reconcile", s.symbol, msg);
-    recordDiagnostic("binance", "warn", `Reconcile getAlgoOrder failed: ${msg}`, s.symbol);
-    return;
-  }
-
-  let hit: string | null = null;
-  let order: any = null;
-  let level = 0;
-  if (_algoHit(slO)) {
-    hit = "SL";
-    order = slO;
-    level = s.sl;
-  } else if (_algoHit(tpO)) {
-    hit = "TP";
-    order = tpO;
-    level = s.tp;
-  }
-  if (hit) {
-    const ap = Number(order?.actualPrice || 0);
-    const px = Number.isFinite(ap) && ap > 0 ? ap : Number(level);
-    closeSignal(s.id, hit, px, "(auto-trade)");
-    return;
-  }
-
-  if (nowMs() - Number(s.exec_ts || 0) < 20_000) return;
-
-  const hedge = Boolean(s.hedge);
-  let qty: number;
-  try {
-    qty = await _positionQty(client, s.symbol, hedge ? s.direction : null);
-  } catch (e) {
-    log.debug("reconcile position", s.symbol, e instanceof Error ? e.message : e);
-    return;
-  }
-  if (qty <= 0) {
-    closeSignal(s.id, "CLOSED", await _lastPrice(client, s), "(position closed on exchange)");
-    return;
-  }
-
-  if (_ALGO_DEAD.has(slO?.algoStatus)) {
-    try {
-      await _flatten(client, s.symbol, s.direction, hedge, qty);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.critical("CRITICAL: stop lost and flatten failed for", s.symbol, msg);
-      recordDiagnostic("binance", "error", `CRITICAL SL lost & flatten failed: ${msg}`, s.symbol);
-      _notify(
-        `🚨 CRITICAL: ${escHtml(stripUsdt(s.symbol))} stop-loss is gone and the position could not be closed. ` +
-          `Check Binance immediately.\n${escHtml(msg)}`
-      );
-      return;
-    }
-    closeSignal(s.id, "CLOSED", await _lastPrice(client, s), "(stop order lost, position flattened)");
-    return;
-  }
-
-  // Recover missing TP algo order if it was externally canceled/expired while position is still open
-  if (oidTp && _ALGO_DEAD.has(tpO?.algoStatus)) {
-    try {
-      const flt = await _symbolFilters(client, s.symbol);
-      if (flt) {
-        const tpPx = _quantize(s.tp, flt.tick, s.direction === "LONG" ? "down" : "up");
-        const common: Record<string, unknown> = {
-          symbol: s.symbol,
-          side: s.direction === "LONG" ? "SELL" : "BUY",
-          closePosition: "true",
-          workingType: "MARK_PRICE",
-          priceProtect: "TRUE",
-        };
-        if (hedge) common.positionSide = s.direction;
-        const newTp = await client.newAlgoOrder({ type: "TAKE_PROFIT_MARKET", triggerPrice: tpPx, ...common });
-        const orig = STATE.signals.find((x) => x.id === s.id);
-        if (orig) {
-          orig.order_ids.tp = newTp.algoId;
-          saveJson(F_SIGNALS, STATE.signals);
-        }
-        recordDiagnostic("binance", "warn", `TP algo order was lost and automatically re-placed (${tpPx})`, s.symbol);
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      recordDiagnostic("binance", "warn", `TP algo order lost and re-place failed: ${msg}`, s.symbol);
-    }
-  }
-}
-
-export async function reconcileOrdersLoop(): Promise<void> {
-  while (true) {
-    try {
-      const live = STATE.signals.filter(
-        (x) => x.status === "OPEN" && x.order_ids && Object.keys(x.order_ids).length > 0
-      );
-      if (live.length > 0) {
-        DIAG.trade.last_reconcile_ts = nowMs();
-        for (const s of live) {
-          await _reconcileSignal({ ...s });
-        }
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      log.error("_reconcile_orders_loop:", msg);
-      recordDiagnostic("binance", "error", `_reconcile_orders_loop: ${msg}`);
-    }
-    await sleep(10_000);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Users & API Views
-// ---------------------------------------------------------------------------
-export interface UserRecord {
-  name: string;
-  status: "approved" | "pending" | "blocked";
-  joined_ts: number;
-}
-
-export function getUsers(): Record<string, UserRecord> {
-  return loadJson<Record<string, UserRecord>>(F_USERS, {});
-}
-
-export function upsertUser(chatId: string, name = ""): UserRecord {
-  const id = String(chatId);
-  const users = getUsers();
-  if (!users[id]) {
-    const status =
-      id === TELEGRAM_ADMIN_ID || !getSettings().require_approval ? "approved" : "pending";
-    users[id] = { name, status, joined_ts: nowMs() };
-    saveJson(F_USERS, users);
-  }
-  return users[id];
-}
-
-export function setUserStatus(chatId: string, status: string): boolean {
-  const id = String(chatId);
-  if (status !== "approved" && status !== "pending" && status !== "blocked") return false;
-  const users = getUsers();
-  if (!users[id]) return false;
-  users[id].status = status;
-  saveJson(F_USERS, users);
-  return true;
-}
-
-export function userStatus(chatId: string): string {
-  const id = String(chatId);
-  if (TELEGRAM_ADMIN_ID && id === TELEGRAM_ADMIN_ID) return "approved";
-  return getUsers()[id]?.status || "unknown";
-}
-
-export function isAdmin(chatId: string): boolean {
-  return Boolean(TELEGRAM_ADMIN_ID) && String(chatId) === TELEGRAM_ADMIN_ID;
-}
-
-export function getStatus() {
-  const S = getSettings();
-  return {
-    build: BUILD,
-    scanning: RT.scanning,
-    scanning_now: _scanRunning,
-    scan_interval_s: S.scan_interval_s,
-    last_scan: RT.last_scan,
-    started_ts: RT.started_ts,
-    watchlist_count: WATCHLIST_STATE.items.length,
-    discovery_count: DISCOVERY_STATE.pool.length,
-    last_discovery_ts: DISCOVERY_STATE.ts,
-    last_reeval_ts: DISCOVERY_STATE.last_reeval_ts,
-    last_5m_bar_ts: WATCHLIST_STATE.last_5m_bar_ts,
-    open_count: openSignals().length,
-    max_active_signals: S.max_active_signals,
-    auto_trade_enabled: S.auto_trade_enabled,
-    testnet: S.testnet,
-    keys_ok: new BinanceFuturesClient(Boolean(S.testnet)).hasKeys(),
-  };
-}
-
-export interface EnrichedSignalRecord extends SignalRecord {
-  mark_price?: number;
-  live_pnl_pct?: number;
-}
-
-export function getSignals(limit = 50): EnrichedSignalRecord[] {
-  const cutoff = nowMs() - 86_400_000;
-  const recent = STATE.signals.filter((s) => Number(s.created_ts || 0) >= cutoff);
-  return recent
-    .slice(-limit)
-    .reverse()
-    .map((s) => {
-      if (s.status !== "OPEN") return s;
-      const m = _MARK_CACHE.map.get(s.symbol);
-      if (!m || !Number.isFinite(m.markPrice) || m.markPrice <= 0 || !s.entry) return s;
-      const rawPnl =
-        s.direction === "LONG"
-          ? ((m.markPrice - s.entry) / s.entry) * 100
-          : ((s.entry - m.markPrice) / s.entry) * 100;
-      return {
-        ...s,
-        mark_price: m.markPrice,
-        live_pnl_pct: Math.round(rawPnl * 1000) / 1000,
-      };
-    });
-}
-
-export async function getSignalsLive(limit = 50): Promise<EnrichedSignalRecord[]> {
-  if (openSignals().length > 0) {
-    await allMarkPricesCached(2).catch(() => undefined);
-  }
-  return getSignals(limit);
-}
-
-export async function getWatchlist(): Promise<PriorityWatchlistEntry[]> {
-  const rows = WATCHLIST_STATE.items.map((r) => ({ ...r }));
-  let live: Record<string, any> = {};
-  try {
-    const list = await tickersCached(3);
-    for (const t of list) live[t.symbol] = t;
-  } catch {
-    live = {};
-  }
-  for (const r of rows) {
-    const t = live[r.symbol];
-    if (!t) continue;
-    const lp = Number(t.lastPrice);
-    if (!Number.isFinite(lp)) continue;
-    r.last_price = r.price = lp;
-    r.change_pct = Number(t.priceChangePercent || 0) || 0;
-    r.volume_usdt = Number(t.quoteVolume || r.volume_usdt) || r.volume_usdt;
-    if (r.setup_bias === "NEUTRAL") {
-      r.direction = r.change_pct >= 0 ? "BUY" : "SELL";
-    }
-  }
-  return rows;
-}
-
-export async function getSignalChart(sigId: string) {
-  const sig = STATE.signals.find((x) => x.id === sigId);
-  if (!sig) return null;
-  const ms = 300_000;
-  let start = Math.floor(Number(sig.created_ts) / ms) * ms - 45 * ms;
-  const end = Number(sig.closed_ts || nowMs()) + 12 * ms;
-  if (Math.floor((end - start) / ms) > 240) {
-    start = end - 240 * ms;
-  }
-  const raw = await MARKET.request<any[]>("GET", "/fapi/v1/klines", {
-    symbol: sig.symbol,
-    interval: "5m",
-    startTime: start,
-    endTime: end,
-    limit: 250,
-  });
-  return {
-    symbol: sig.symbol,
-    direction: sig.direction,
-    status: sig.status,
-    entry: sig.entry,
-    sl: sig.sl,
-    tp: sig.tp,
-    score: sig.score,
-    created_ts: sig.created_ts,
-    closed_ts: sig.closed_ts,
-    close_price: sig.close_price,
-    pnl_pct: sig.pnl_pct,
-    candles: raw.map((r: any[]) => [
-      Number(r[0]),
-      Number(r[1]),
-      Number(r[2]),
-      Number(r[3]),
-      Number(r[4]),
-    ]),
-  };
-}
-
-const _BTC_CACHE = { ts: 0, data: null as any };
-
-export async function getBtc() {
-  const nowSec = Date.now() / 1000;
-  if (_BTC_CACHE.data && nowSec - _BTC_CACHE.ts < 2) {
-    return _BTC_CACHE.data;
-  }
-  try {
-    const t = await MARKET.request<any>("GET", "/fapi/v1/ticker/24hr", { symbol: "BTCUSDT" });
-    const price = Number(t.lastPrice);
-    const high = Number(t.highPrice);
-    const low = Number(t.lowPrice);
-    const data = {
-      symbol: "BTCUSDT",
-      price,
-      high,
-      low,
-      open: Number(t.openPrice || price),
-      change_pct: Number(t.priceChangePercent || 0),
-      volume_usdt: Number(t.quoteVolume || 0),
-      range_pos: high > low ? Math.round(((price - low) / (high - low)) * 1000) / 10 : 50.0,
-      ts: nowMs(),
-    };
-    _BTC_CACHE.ts = nowSec;
-    _BTC_CACHE.data = data;
-    return data;
-  } catch (e) {
-    log.warning("get_btc:", e instanceof Error ? e.message : e);
-    return _BTC_CACHE.data;
-  }
-}
-
-export async function binanceCheck() {
-  const client = getClient();
-  const mode = client.testnet ? "TESTNET" : "LIVE";
-  if (!client.hasKeys()) {
-    return { ok: false, mode, error: "API key/secret missing for this mode" };
-  }
-  try {
-    const rows = await client.accountBalance();
-    const usdt = rows.find((b: any) => b.asset === "USDT") || {};
-    return {
-      ok: true,
-      mode,
-      hedge_mode: await client.positionMode(),
-      available_usdt: Number(usdt.availableBalance || 0),
-    };
-  } catch (e) {
-    if (e instanceof BinanceError) {
-      return {
-        ok: false,
-        mode,
-        error: `${e.code !== null ? e.code : e.status}: ${e.msg}`,
-      };
-    }
-    return { ok: false, mode, error: e instanceof Error ? e.name : "Error" };
-  }
-}
-
-export async function runFullDiagnostics(liveProbe = false) {
-  const S = getSettings();
-  const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
-
-  // 1. Public Binance Market Data check
-  let marketOk = _UNIVERSE_CACHE.symbols.size > 0;
-  let marketDetail = marketOk
-    ? `${_UNIVERSE_CACHE.symbols.size} USDT-perp symbols cached`
-    : "Universe cache empty";
-  if (liveProbe) {
-    try {
-      const t0 = nowMs();
-      const btc = await MARKET.markPrice("BTCUSDT");
-      const latency = nowMs() - t0;
-      const mp = Number(btc?.markPrice || 0);
-      marketOk = mp > 0;
-      marketDetail = marketOk
-        ? `OK (${latency}ms) · BTC mark $${mp.toFixed(2)}`
-        : "Empty response from Binance";
-    } catch (e) {
-      marketOk = false;
-      marketDetail = e instanceof Error ? e.message : String(e);
-    }
-  }
-  checks.push({ name: "Binance Public Market API", ok: marketOk, detail: marketDetail });
-
-  // 2. Binance Futures Order / Account check
-  const client = getClient();
-  const mode = client.testnet ? "TESTNET" : "LIVE";
-  if (!client.hasKeys()) {
-    checks.push({
-      name: `Binance Trading Keys (${mode})`,
-      ok: false,
-      detail: `Not configured (${mode} API key/secret empty)`,
-    });
-  } else if (liveProbe) {
-    const b = await binanceCheck();
-    checks.push({
-      name: `Binance Trading Account (${mode})`,
-      ok: b.ok,
-      detail: b.ok
-        ? `${b.hedge_mode ? "Hedge" : "One-way"} mode · ${Number(b.available_usdt).toFixed(2)} USDT available`
-        : String(b.error),
-    });
-  } else {
-    checks.push({
-      name: `Binance Trading Keys (${mode})`,
-      ok: true,
-      detail: `Keys present for ${mode} (run live probe to verify signature & balance)`,
-    });
-  }
-
-  // 3. Telegram Bot check
-  if (!TELEGRAM_BOT_TOKEN) {
-    checks.push({
-      name: "Telegram Bot",
-      ok: false,
-      detail: "TELEGRAM_BOT_TOKEN not set — notifications & bot commands disabled",
-    });
-  } else if (liveProbe) {
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe`, {
-        signal: AbortSignal.timeout(8000),
-      });
-      const raw = await res.text();
-      let j: any = null;
-      try {
-        j = JSON.parse(raw);
-      } catch {
-        j = { ok: false, description: `Non-JSON response (HTTP ${res.status})` };
-      }
-      checks.push({
-        name: "Telegram Bot",
-        ok: Boolean(j?.ok),
-        detail: j?.ok
-          ? `@${j.result?.username} · Admin ID: ${TELEGRAM_ADMIN_ID || "NOT SET"}`
-          : String(j?.description || "getMe failed"),
-      });
-    } catch (e) {
-      checks.push({
-        name: "Telegram Bot",
-        ok: false,
-        detail: e instanceof Error ? e.message : String(e),
-      });
-    }
-  } else {
-    checks.push({
-      name: "Telegram Bot",
-      ok: Boolean(TELEGRAM_ADMIN_ID),
-      detail: TELEGRAM_ADMIN_ID
-        ? `Token set · Admin ID ${TELEGRAM_ADMIN_ID}`
-        : "Token set, but TELEGRAM_ADMIN_ID is missing",
-    });
-  }
-
-  // 4. Scanner Strategy Configuration sanity check
-  const activeSetups = [
-    S.enable_sweep ? "Sweep" : "",
-    S.enable_pullback ? "Pullback" : "",
-    S.enable_breakout ? "Breakout" : "",
-  ].filter(Boolean);
-  const cfgOk = activeSetups.length > 0 && S.ema_fast < S.ema_slow;
-  checks.push({
-    name: "Scanner & Strategy Config",
-    ok: cfgOk,
-    detail: cfgOk
-      ? `Setups: ${activeSetups.join(", ")} · 1H:${S.use_htf_filter ? "ON" : "OFF"} · BTC:${S.use_btc_filter ? "ON" : "OFF"} · VWAP:${S.use_vwap_filter ? "ON" : "OFF"} · ADX>=${S.min_adx_15m}`
-      : activeSetups.length === 0
-      ? "All 5m entry setups are disabled!"
-      : `ema_fast (${S.ema_fast}) must be < ema_slow (${S.ema_slow})`,
-  });
-
-  return {
-    ts: nowMs(),
-    build: BUILD,
-    scanning: RT.scanning,
-    checks,
-    scan_stats: DIAG.last_scan_stats,
-    telegram: DIAG.telegram,
-    trade: DIAG.trade,
-    events: DIAG.events.slice(0, 30),
-  };
-}
-
-export function recoverInterrupted(): void {
-  let changed = false;
-  for (const s of STATE.signals) {
-    if (s.status === "OPEN" && s.auto_trade && (!s.order_ids || !Object.keys(s.order_ids).length)) {
-      s.auto_trade = false;
-      s.exec_error = "interrupted by restart";
-      changed = true;
-    }
-  }
-  if (changed) {
-    saveJson(F_SIGNALS, STATE.signals);
-    _notify("⚠️ A restart interrupted an auto-trade order. Check your Binance positions.");
-  }
-}
+  let last: unkno
