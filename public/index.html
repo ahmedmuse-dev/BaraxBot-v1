@@ -1,191 +1,903 @@
-import * as APP from "./engine.js";
-
-const log = APP.log;
-
-async function _api(method: string, payload: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> {
-  const token = APP.TELEGRAM_BOT_TOKEN;
-  const url = `https://api.telegram.org/bot${token}/${method}`;
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const raw = await res.text();
-    let j: any = null;
-    try {
-      j = JSON.parse(raw);
-    } catch {
-      j = { ok: false, description: `Non-JSON response (HTTP ${res.status})` };
-    }
-    if (!j?.ok && method !== "getUpdates") {
-      const desc = String(j?.description || `HTTP ${res.status}`);
-      APP.DIAG.telegram.fail_count += 1;
-      APP.DIAG.telegram.last_error_ts = APP.nowMs();
-      APP.DIAG.telegram.last_error = `${method}: ${desc}`;
-      APP.recordDiagnostic("telegram", "error", `${method} failed: ${desc}`);
-    } else if (j?.ok && method === "sendMessage") {
-      APP.DIAG.telegram.sent_count += 1;
-      APP.DIAG.telegram.last_ok_ts = APP.nowMs();
-    }
-    return j;
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    log.warning("telegram api", method, "failed:", msg);
-    if (method !== "getUpdates") {
-      APP.DIAG.telegram.fail_count += 1;
-      APP.DIAG.telegram.last_error_ts = APP.nowMs();
-      APP.DIAG.telegram.last_error = `${method}: ${msg}`;
-    }
-    APP.recordDiagnostic("telegram", "error", `${method} network error: ${msg}`);
-    return { ok: false, error: msg };
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050b1f">
+<title>BaraxBot</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root{
+    --bg0:#040916;--bg1:#071228;--card:#0c1a38;--card2:#0f2147;--line:#1b3263;--line2:#264383;
+    --txt:#eaf1ff;--sub:#8fa4cf;--dim:#5f759f;
+    --blue:#3d8bff;--blue2:#6aa9ff;--cyan:#27d3ff;--green:#1fd18b;--red:#ff5d73;--amber:#ffb544;--violet:#8b7bff;
+    --r:18px;
   }
-}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html{background:var(--bg0);}
+  body{margin:0;color:var(--txt);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+       background:radial-gradient(1200px 500px at 50% -120px,#10306b 0%,rgba(16,48,107,0) 70%),var(--bg0);
+       min-height:100vh;padding-bottom:96px;}
+  svg.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;}
+  svg.i.lg{width:22px;height:22px;} svg.i.sm{width:14px;height:14px;}
 
-function _webappKeyboard() {
-  if (!APP.WEBAPP_URL) return undefined;
-  return {
-    inline_keyboard: [[{ text: "🌐 Open BaraxBot", web_app: { url: APP.WEBAPP_URL } }]],
-  };
-}
+  /* header */
+  header{padding:18px 16px 6px;display:flex;align-items:center;gap:12px;}
+  .logo{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;color:#fff;
+        background:linear-gradient(135deg,#2f7bff,#27d3ff);box-shadow:0 8px 24px rgba(47,123,255,.45);}
+  .logo svg{width:24px;height:24px;}
+  header h1{margin:0;font-size:20px;letter-spacing:.2px;}
+  header .sub{color:var(--sub);font-size:12.5px;margin-top:1px;}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;padding:6px 16px 4px;}
+  .chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:5px 10px;border-radius:99px;
+        background:rgba(61,139,255,.12);border:1px solid var(--line);color:var(--blue2);}
+  .chip .dot{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 0 currentColor;animation:pulse 1.8s infinite;}
+  .chip.green{color:var(--green);background:rgba(31,209,139,.1);border-color:rgba(31,209,139,.25);}
+  .chip.red{color:var(--red);background:rgba(255,93,115,.1);border-color:rgba(255,93,115,.25);}
+  .chip.amber{color:var(--amber);background:rgba(255,181,68,.1);border-color:rgba(255,181,68,.25);}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(31,209,139,.55)}70%{box-shadow:0 0 0 7px rgba(31,209,139,0)}100%{box-shadow:0 0 0 0 rgba(31,209,139,0)}}
 
-export async function send(
-  chatId: string,
-  text: string,
-  keyboard?: Record<string, unknown>,
-  parseMode = "HTML"
-) {
-  const payload: Record<string, unknown> = {
-    chat_id: chatId,
-    text,
-    parse_mode: parseMode,
-    disable_web_page_preview: true,
-  };
-  if (keyboard) payload.reply_markup = keyboard;
-  return _api("sendMessage", payload);
-}
+  main{padding:8px 16px 0;animation:fade .25s ease;}
+  @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 
-export function broadcast(text: string): void {
-  const users = APP.getUsers();
-  const targets = new Set<string>(Object.keys(users));
-  if (APP.TELEGRAM_ADMIN_ID) targets.add(APP.TELEGRAM_ADMIN_ID);
-  for (const chatId of targets) {
-    if (chatId === APP.TELEGRAM_ADMIN_ID || users[chatId]?.status === "approved") {
-      void send(chatId, text, _webappKeyboard());
-    }
-  }
-}
+  /* cards */
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:var(--r);
+        padding:16px;margin-bottom:14px;box-shadow:0 10px 30px rgba(0,0,0,.28);overflow:hidden;}
+  .card-h{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:12.5px;font-weight:700;letter-spacing:.09em;
+          text-transform:uppercase;color:var(--sub);}
+  .card-h .ic{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;background:rgba(61,139,255,.16);color:var(--blue2);flex:none;}
+  .card-h .right{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:600;color:var(--dim);white-space:nowrap;}
+  .err-banner{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;margin-bottom:14px;border-radius:16px;
+              background:rgba(255,93,115,.1);border:1px solid rgba(255,93,115,.35);color:var(--txt);font-size:13px;}
+  .err-banner svg{color:var(--red);margin-top:2px;flex:none;}
+  .err-banner .msg{flex:1;min-width:0;overflow-wrap:anywhere;}
+  .err-banner .msg small{display:block;color:var(--sub);margin-top:2px;}
+  .err-banner button{flex:none;background:rgba(255,93,115,.18);border:1px solid rgba(255,93,115,.35);color:#fff;
+                     border-radius:10px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;}
 
-function _answerCallback(callbackId: string, text = ""): void {
-  void _api("answerCallbackQuery", { callback_query_id: callbackId, text });
-}
+  /* BTC hero */
+  .btc{position:relative;overflow:hidden;border:1px solid var(--line2);
+       background:radial-gradient(420px 200px at 100% 0%,rgba(39,211,255,.22),rgba(39,211,255,0) 70%),
+                  linear-gradient(145deg,#12306b,#0b1a3d 65%);}
+  .btc-top{display:flex;align-items:center;gap:12px;}
+  .orb{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:22px;color:#fff;flex:none;
+       background:linear-gradient(135deg,#ffb544,#ff8a1f);box-shadow:0 6px 20px rgba(255,150,40,.45);}
+  .btc-name{font-weight:700;font-size:16px;min-width:0;flex:1;} .btc-name small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub);font-weight:500;font-size:12px;}
+  .btc-price{margin-left:auto;text-align:right;flex:none;}
+  .btc-price b{display:block;font-size:clamp(20px,5.8vw,26px);letter-spacing:.3px;font-variant-numeric:tabular-nums;}
+  .pct{display:inline-flex;align-items:center;gap:3px;font-weight:700;font-size:12.5px;padding:3px 8px;border-radius:99px;}
+  .pct.up{color:var(--green);background:rgba(31,209,139,.13);} .pct.dn{color:var(--red);background:rgba(255,93,115,.13);}
+  .hl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px;}
+  .hl div{background:rgba(4,9,22,.38);border:1px solid var(--line);border-radius:14px;padding:10px 12px;min-width:0;}
+  .hl span{display:flex;align-items:center;gap:5px;color:var(--sub);font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;}
+  .hl b{display:block;margin-top:3px;font-size:clamp(14px,4vw,16px);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .hl .hi span{color:var(--green);} .hl .lo span{color:var(--red);}
+  .range{margin-top:14px;} .range .bar{height:8px;border-radius:99px;position:relative;
+       background:linear-gradient(90deg,var(--red),var(--amber) 50%,var(--green));opacity:.9;}
+  .range .pin{position:absolute;top:50%;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--blue);
+       transform:translate(-50%,-50%);box-shadow:0 0 0 4px rgba(61,139,255,.25);transition:left .5s;}
+  .range .lbl{display:flex;justify-content:space-between;color:var(--dim);font-size:11px;margin-top:6px;}
+  .btc-foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;color:var(--sub);font-size:12px;}
 
-function _handleStart(chatId: string, name: string): void {
-  const user = APP.upsertUser(chatId, name);
-  const status = user.status;
-  const kb = _webappKeyboard();
-  const safeName = APP.escHtml(name || "trader");
-  if (status === "approved") {
-    void send(
-      chatId,
-      `👋 Welcome back, ${safeName}!\n\n` +
-        `BaraxBot scans Binance USDⓈ-M Futures for clean scalping setups ` +
-        `and sends you a message the moment one opens or closes.\n\n` +
-        `Tap below to open your dashboard.`,
-      kb
-    );
-  } else if (status === "pending") {
-    void send(
-      chatId,
-      "⏳ Thanks for starting BaraxBot! Your access is pending admin approval. " +
-        "You'll get a message here the moment you're approved."
-    );
-    if (APP.TELEGRAM_ADMIN_ID) {
-      void send(
-        APP.TELEGRAM_ADMIN_ID,
-        `🔔 New user awaiting approval: ${APP.escHtml(name || chatId)} (${APP.escHtml(chatId)})`,
-        {
-          inline_keyboard: [
-            [
-              { text: "✅ Approve", callback_data: `appr:${chatId}` },
-              { text: "🚫 Block", callback_data: `blk:${chatId}` },
-            ],
-          ],
-        }
-      );
-    }
-  } else {
-    void send(chatId, "🚫 Your access has been blocked by the admin.");
-  }
-}
+  /* stat tiles */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;}
+  .tile{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:14px;min-width:0;}
+  .tile .ic{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;margin-bottom:10px;}
+  .tile b{display:block;font-size:22px;font-variant-numeric:tabular-nums;} .tile span{color:var(--sub);font-size:12px;font-weight:600;}
+  .ic.blue{background:rgba(61,139,255,.16);color:var(--blue2);} .ic.green{background:rgba(31,209,139,.15);color:var(--green);}
+  .ic.violet{background:rgba(139,123,255,.16);color:var(--violet);} .ic.amber{background:rgba(255,181,68,.15);color:var(--amber);}
+  .ic.red{background:rgba(255,93,115,.15);color:var(--red);} .ic.cyan{background:rgba(39,211,255,.15);color:var(--cyan);}
+  .pos{color:var(--green);} .neg{color:var(--red);}
 
-function _handleCallback(cb: any): void {
-  const data = String(cb.data || "");
-  const fromId = String(cb.from?.id || "");
-  const callbackId = String(cb.id || "");
-  if (!APP.isAdmin(fromId)) {
-    _answerCallback(callbackId, "Admins only.");
-    return;
-  }
-  if (!data.includes(":")) {
-    _answerCallback(callbackId);
-    return;
-  }
-  const idx = data.indexOf(":");
-  const action = data.slice(0, idx);
-  const target = data.slice(idx + 1);
-  if (action === "appr") {
-    APP.setUserStatus(target, "approved");
-    _answerCallback(callbackId, "Approved.");
-    void send(target, "✅ You've been approved! Tap below to open your dashboard.", _webappKeyboard());
-  } else if (action === "blk") {
-    APP.setUserStatus(target, "blocked");
-    _answerCallback(callbackId, "Blocked.");
-    void send(target, "🚫 Your access has been blocked by the admin.");
-  } else {
-    _answerCallback(callbackId);
-  }
-}
+  /* signals */
+  .sig{border:1px solid var(--line);background:rgba(4,9,22,.4);border-radius:18px;padding:14px;margin-bottom:12px;}
+  .sig:last-child{margin-bottom:0;}
+  .sig-h{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+  .sig-h .nm{font-weight:800;font-size:clamp(16px,4.4vw,19px);letter-spacing:.2px;display:flex;align-items:center;gap:7px;min-width:0;flex:1;flex-wrap:wrap;}
+  .sig-r{display:flex;align-items:center;gap:8px;flex:none;margin-left:auto;}
+  .dl{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;border:1px solid var(--line2);cursor:pointer;
+      background:rgba(61,139,255,.12);color:var(--blue2);} .dl:active{transform:scale(.94);background:rgba(61,139,255,.28);}
+  #imgmodal{position:fixed;inset:0;z-index:100;background:rgba(2,6,16,.92);display:none;flex-direction:column;align-items:center;
+      justify-content:center;gap:14px;padding:16px;} #imgmodal img{max-width:100%;max-height:68vh;border-radius:14px;border:1px solid var(--line2);}
+  #imgmodal .hint{color:var(--sub);font-size:12.5px;text-align:center;} #imgmodal .btns{display:flex;gap:10px;}
+  #imgmodal a,#imgmodal button{padding:12px 20px;border-radius:14px;font-weight:800;font-size:14px;border:1px solid var(--line2);
+      background:var(--card2);color:var(--txt);text-decoration:none;cursor:pointer;} #imgmodal a.pri{background:linear-gradient(135deg,#2f7bff,#1fa5ff);border-color:transparent;color:#fff;}
+  .sig-sub{margin-top:6px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;color:var(--dim);font-size:12px;}
+  .sig-sub .sep{width:3px;height:3px;border-radius:50%;background:var(--dim);flex:none;}
+  .pill{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:11.5px;font-weight:800;padding:5px 10px;border-radius:99px;letter-spacing:.03em;white-space:nowrap;}
+  .pill.long,.pill.buy,.pill.tp{background:rgba(31,209,139,.14);color:var(--green);}
+  .pill.short,.pill.sell,.pill.sl{background:rgba(255,93,115,.14);color:var(--red);}
+  .pill.open{background:rgba(61,139,255,.16);color:var(--blue2);} .pill.mute{background:rgba(143,164,207,.14);color:var(--sub);}
+  .pill.warn{background:rgba(255,181,68,.15);color:var(--amber);}
+  .lv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;}
+  .lv div{background:rgba(12,26,56,.85);border:1px solid var(--line);border-radius:12px;padding:8px 8px;min-width:0;}
+  .lv span{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--dim);}
+  .lv b{display:block;margin-top:2px;font-size:clamp(11.5px,3.3vw,14px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .lv .e b{color:var(--blue2);} .lv .s b{color:var(--red);} .lv .t b{color:var(--green);}
+  .sig-err{margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(255,181,68,.1);border:1px solid rgba(255,181,68,.28);
+           color:var(--amber);font-size:12px;line-height:1.35;overflow-wrap:anywhere;}
+  .meta{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid rgba(38,67,131,.45);color:var(--sub);font-size:12px;font-weight:600;}
+  .meta span{white-space:nowrap;}
+  .meta .grow{flex:1;display:flex;align-items:center;gap:8px;min-width:140px;}
+  .score{flex:1;min-width:60px;height:6px;border-radius:99px;background:var(--line);overflow:hidden;}
+  .score i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--blue),var(--cyan));}
+  .lv small{display:block;margin-top:1px;font-size:10.5px;font-weight:600;color:var(--dim);font-variant-numeric:tabular-nums;}
+  .ladder{margin-top:14px;}
+  .ladder .lb{position:relative;height:8px;border-radius:99px;background:linear-gradient(90deg,rgba(255,93,115,.55) var(--ep),rgba(31,209,139,.55) var(--ep));}
+  .ladder .tick{position:absolute;top:50%;width:3px;height:18px;border-radius:2px;background:var(--blue2);transform:translate(-50%,-50%);}
+  .ladder .pin{position:absolute;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--blue);transform:translate(-50%,-50%);box-shadow:0 0 0 4px rgba(61,139,255,.25);transition:left .5s;}
+  .ladder .pin.up{border-color:var(--green);box-shadow:0 0 0 4px rgba(31,209,139,.25);} .ladder .pin.dn{border-color:var(--red);box-shadow:0 0 0 4px rgba(255,93,115,.25);}
+  .ladder .ll{display:flex;justify-content:space-between;margin-top:7px;font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;}
+  .ladder .ll .s{color:var(--red);} .ladder .ll .e{color:var(--blue2);} .ladder .ll .t{color:var(--green);}
+  .sig.cp{padding:14px;}
+  .sig.cp .sig-h{flex-wrap:nowrap;gap:10px;}
+  .sig.cp .nm{flex:1 1 auto;flex-wrap:nowrap;min-width:0;gap:8px;}
+  .sig.cp .nm .sy{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sig.cp .sig-r{gap:8px;}
+  .sig.cp .dl{width:34px;height:34px;}
+  .sig.cp .sg-b{margin-top:6px;display:flex;align-items:center;gap:10px;font-size:12px;font-weight:600;color:var(--dim);}
+  .sig.cp .sg-b .l{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sig.cp .sg-b .r{flex:none;color:var(--sub);font-variant-numeric:tabular-nums;} .sig.cp .sg-b .r b{color:var(--txt);}
+  .sig.cp .tg{font-weight:800;font-size:11px;letter-spacing:.05em;color:var(--blue2);} .sig.cp .tg.warn{color:var(--amber);}
+  .sig.cp .sg-lv{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;}
+  .sig.cp .sg-lv>div:nth-child(2){text-align:center;} .sig.cp .sg-lv>div:nth-child(3){text-align:right;}
+  .sig.cp .sg-lv span{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--dim);}
+  .sig.cp .sg-lv b{display:block;margin-top:2px;font-size:clamp(14px,4vw,16px);font-variant-numeric:tabular-nums;white-space:nowrap;}
+  .sig.cp .sg-lv .s b{color:var(--red);} .sig.cp .sg-lv .e b{color:var(--blue2);} .sig.cp .sg-lv .t b{color:var(--green);}
+  .sig.cp .sig-err{margin-top:12px;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+  .sig.cp .sig-err.open{white-space:normal;}
+  .sig.cp .ladder{margin-top:14px;}
+  .sig.cp .now{margin-top:7px;text-align:center;font-size:11.5px;font-weight:600;color:var(--sub);font-variant-numeric:tabular-nums;}
 
-function _handleMessage(msg: any): void {
-  const chatId = String(msg.chat?.id || "");
-  const text = String(msg.text || "").trim();
-  const name = String(msg.chat?.first_name || msg.chat?.username || "");
-  if (text.startsWith("/start")) {
-    _handleStart(chatId, name);
-    return;
-  }
-  const status = APP.userStatus(chatId);
-  if (status !== "approved") {
-    _handleStart(chatId, name);
-    return;
-  }
-  void send(chatId, "Use the dashboard below for settings, stats and live signals.", _webappKeyboard());
-}
+  /* watchlist */
+  .search{display:flex;align-items:center;gap:8px;background:rgba(4,9,22,.5);border:1px solid var(--line);border-radius:14px;padding:0 12px;margin-bottom:10px;}
+  .search input{flex:1;background:none;border:0;outline:0;color:var(--txt);font-size:15px;padding:12px 0;min-width:0;}
+  .search svg{color:var(--dim);flex:none;}
+  .filters{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px;margin:0 -2px 4px;scrollbar-width:none;}
+  .filters::-webkit-scrollbar{display:none;}
+  .f{padding:7px 13px;border-radius:99px;font-size:12.5px;font-weight:700;color:var(--sub);background:rgba(61,139,255,.08);
+     border:1px solid var(--line);white-space:nowrap;cursor:pointer;}
+  .f.on{background:linear-gradient(135deg,#2f7bff,#1fa5ff);color:#fff;border-color:transparent;box-shadow:0 6px 16px rgba(47,123,255,.35);}
+  .wrow{position:relative;border:1px solid var(--line);background:rgba(4,9,22,.4);border-radius:16px;padding:12px 14px 13px 17px;margin-bottom:10px;overflow:hidden;}
+  .wrow:last-child{margin-bottom:0;}
+  .wrow::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line2);}
+  .wrow.long::before{background:var(--green);} .wrow.short::before{background:var(--red);}
+  .wrow.hot{border-color:rgba(61,139,255,.55);box-shadow:0 0 0 1px rgba(61,139,255,.18),0 8px 22px rgba(47,123,255,.14);}
+  .wrow .w-h{display:flex;align-items:center;gap:10px;}
+  .wrow .nm{min-width:0;flex:1;}
+  .wrow .nm b{display:block;font-size:clamp(15px,4.2vw,17px);font-weight:800;letter-spacing:.2px;line-height:1.15;}
+  .wrow .nm small{display:flex;align-items:center;gap:8px;margin-top:4px;}
+  .wrow .cat{font-size:10.5px;font-weight:700;color:var(--sub);background:rgba(143,164,207,.12);padding:2px 8px;border-radius:99px;letter-spacing:.03em;}
+  .wrow .px{margin-left:auto;text-align:right;flex:none;}
+  .wrow .px b{display:block;font-size:clamp(15px,4.2vw,17px);font-variant-numeric:tabular-nums;}
+  .wrow .px small{display:block;margin-top:1px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;}
+  .wrow .w-tags{margin-top:11px;flex-wrap:nowrap;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+  .wrow .w-tags .pill{padding:3px 8px;font-size:10.5px;}
+  .wrow .setup{font-size:12px;font-weight:700;color:var(--sub);}
+  .wrow .sc{display:flex;align-items:baseline;gap:4px;font-size:11px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;}
+  .wrow .sc b{font-size:14px;letter-spacing:0;font-variant-numeric:tabular-nums;}
+  .wrow .sc b.hi{color:var(--green);} .wrow .sc b.mid{color:var(--blue2);} .wrow .sc b.lo{color:var(--amber);}
+  .radar{margin-top:10px;}
+  .radar .rl{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--sub);font-weight:600;margin-bottom:5px;font-variant-numeric:tabular-nums;}
+  .radar .rl b{color:var(--blue2);font-weight:800;} .radar .rl em{font-style:normal;color:var(--dim);}
+  .radar .rl em.near{color:var(--amber);font-weight:800;}
+  .radar .rb{height:6px;border-radius:99px;background:var(--line);overflow:hidden;}
+  .radar .rb i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#2f6fd6,var(--cyan));transition:width .5s;}
+  .radar .rb i.near{background:linear-gradient(90deg,#d98a1f,var(--amber));}
+  .radar .rb i.go{background:linear-gradient(90deg,#19b57a,var(--green));}
+  .wrow .wait{margin-top:8px;font-size:12px;color:var(--dim);display:flex;justify-content:space-between;gap:8px;}
+  .flash-up{animation:fu .9s;} .flash-dn{animation:fd .9s;}
+  @keyframes fu{0%{color:var(--green);text-shadow:0 0 12px rgba(31,209,139,.7)}100%{color:inherit}}
+  @keyframes fd{0%{color:var(--red);text-shadow:0 0 12px rgba(255,93,115,.7)}100%{color:inherit}}
 
-export async function pollLoop(): Promise<void> {
-  APP.setNotifier(broadcast);
-  let offset = 0;
-  log.info("telegram poll loop starting");
-  while (true) {
-    try {
-      const resp = await _api("getUpdates", { timeout: 25, offset, limit: 50 }, 40_000);
-      if (!resp?.ok) {
-        await APP.sleep(5000);
+  /* settings */
+  .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid rgba(38,67,131,.4);}
+  .row:last-child{border-bottom:0;} .row label{font-size:14px;color:var(--txt);min-width:0;}
+  .row small{display:block;color:var(--dim);font-size:11.5px;}
+  input[type=number]{background:rgba(4,9,22,.6);border:1px solid var(--line);color:var(--txt);border-radius:11px;padding:9px 11px;
+       width:118px;font-size:14.5px;text-align:right;outline:0;flex:none;} input[type=number]:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(61,139,255,.2);}
+  input[type=number].bad{border-color:var(--red);box-shadow:0 0 0 3px rgba(255,93,115,.2);}
+  .toggle{width:48px;height:28px;border-radius:99px;background:var(--line);position:relative;cursor:pointer;flex:none;transition:.2s;}
+  .toggle i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:.2s;box-shadow:0 2px 6px rgba(0,0,0,.4);}
+  .toggle.on{background:linear-gradient(135deg,#1fd18b,#19b57a);} .toggle.on i{left:23px;}
+  .savebar{position:fixed;left:0;right:0;bottom:76px;padding:0 16px;z-index:20;pointer-events:none;}
+  button.save{pointer-events:auto;width:100%;padding:14px;border:0;border-radius:16px;font-size:15px;font-weight:800;color:var(--dim);
+       background:var(--card2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;}
+  button.save.dirty{color:#fff;background:linear-gradient(135deg,#2f7bff,#1fa5ff);border-color:transparent;box-shadow:0 10px 28px rgba(47,123,255,.5);}
+
+  /* users */
+  .urow{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid rgba(38,67,131,.4);}
+  .urow:last-child{border-bottom:0;} .av{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:800;
+       background:linear-gradient(135deg,#7b6bff,#3d8bff);color:#fff;flex:none;}
+  .urow .nm{font-weight:700;min-width:0;flex:1;overflow-wrap:anywhere;} .urow .nm small{display:block;color:var(--dim);font-size:11.5px;font-weight:500;}
+  .acts{margin-left:auto;display:flex;gap:6px;flex:none;}
+  .ib{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);cursor:pointer;}
+  .ib.ok{color:var(--green);border-color:rgba(31,209,139,.35);} .ib.no{color:var(--red);border-color:rgba(255,93,115,.35);}
+
+  .empty{text-align:center;color:var(--sub);padding:26px 10px;overflow-wrap:anywhere;} .empty svg{width:34px;height:34px;color:var(--line2);display:block;margin:0 auto 8px;}
+  .skel{height:120px;border-radius:var(--r);margin-bottom:14px;background:linear-gradient(90deg,var(--card),var(--card2),var(--card));background-size:200% 100%;animation:sk 1.2s infinite;}
+  @keyframes sk{to{background-position:-200% 0}}
+
+  /* bottom nav */
+  nav{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;justify-content:space-around;gap:2px;
+      padding:8px 10px calc(10px + env(safe-area-inset-bottom));background:rgba(5,11,31,.88);backdrop-filter:blur(14px);
+      -webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);}
+  .tab{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 0;border-radius:14px;color:var(--dim);
+       font-size:11px;font-weight:700;cursor:pointer;transition:.18s;}
+  .tab.active{color:#fff;background:linear-gradient(180deg,rgba(61,139,255,.28),rgba(61,139,255,.1));}
+  .tab.active svg{color:var(--cyan);}
+  #toast{position:fixed;left:16px;right:16px;bottom:150px;z-index:60;background:var(--card2);border:1px solid var(--line2);border-radius:14px;
+         padding:12px 14px;text-align:center;font-weight:600;display:none;box-shadow:0 12px 30px rgba(0,0,0,.5);}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
+    <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+    <symbol id="i-checkc" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+    <symbol id="i-act" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
+    <symbol id="i-aup" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></symbol>
+    <symbol id="i-adown" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></symbol>
+    <symbol id="i-dollar" viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+    <symbol id="i-dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+    <symbol id="i-bolt2" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></symbol>
+  </defs>
+</svg>
+
+<header>
+  <div class="logo"><svg class="i"><use href="#i-zap"/></svg></div>
+  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures scalping scanner</div></div>
+</header>
+<div class="chips" id="chips"></div>
+<main id="main"><div class="skel"></div><div class="skel"></div></main>
+<div class="savebar" id="savebar" style="display:none"><button class="save" id="saveBtn"><svg class="i"><use href="#i-save"/></svg><span id="saveTxt">No changes</span></button></div>
+<div id="imgmodal"><img id="imgprev" alt="chart"><div class="hint">Long-press the image to save it, or tap Save.</div><div class="btns"><a id="imgsave" class="pri" download>Save image</a><button id="imgclose">Close</button></div></div>
+<div id="toast"></div>
+<nav id="nav">
+  <div class="tab active" data-view="home"><svg class="i lg"><use href="#i-home"/></svg>Home</div>
+  <div class="tab" data-view="signals"><svg class="i lg"><use href="#i-zap"/></svg>Signals</div>
+  <div class="tab" data-view="watchlist"><svg class="i lg"><use href="#i-eye"/></svg>Watchlist</div>
+  <div class="tab admin-only" data-view="settings" style="display:none"><svg class="i lg"><use href="#i-sliders"/></svg>Settings</div>
+  <div class="tab admin-only" data-view="users" style="display:none"><svg class="i lg"><use href="#i-users"/></svg>Users</div>
+</nav>
+
+<script>
+const tg = window.Telegram ? window.Telegram.WebApp : null;
+if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor && tg.setHeaderColor('#050b1f'); tg.setBackgroundColor && tg.setBackgroundColor('#040916'); } catch(e){} }
+const INIT_DATA = tg ? tg.initData : "";
+let STATE = {status:null, signals:[], watchlist:[], stats:null, btc:null, settings:null, users:null, isAdmin:false, lastError:null};
+let dirty = {};
+let badFields = new Set();
+let VIEW = 'home', WL_Q = '', WL_CAT = 'All';
+const PREV = {};            // last seen prices, for the up/down flash
+const LIVE = { es:null, connected:false, lastTick:0, pollTimer:null, busy:false, lastChips:'', chartUrl:null };
+
+const $ = s => document.querySelector(s);
+const ic = (n, c='') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sym = s => String(s).replace(/USDT$/, '');
+
+async function api(path, opts={}) {
+  const url = path.startsWith('/') ? '.' + path : path;
+  const method = String(opts.method || 'GET').toUpperCase();
+  const headers = Object.assign({'Accept':'application/json','X-Init-Data':INIT_DATA}, opts.headers||{});
+  if (opts.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const fetchOpts = Object.assign({}, opts, { headers });
+  const maxAttempts = method === 'GET' ? 3 : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const r = await fetch(url, fetchOpts);
+    const text = await r.text();
+    const ct = (r.headers.get('content-type') || '').toLowerCase();
+    const looksHtml = text.trimStart().startsWith('<') || (ct.includes('text/html') && !ct.includes('json'));
+    if (looksHtml) {
+      if (attempt < maxAttempts - 1) {
+        await new Promise(res => setTimeout(res, 450 * (attempt + 1)));
         continue;
       }
-      for (const upd of resp.result || []) {
-        offset = Number(upd.update_id) + 1;
-        if (upd.message) {
-          _handleMessage(upd.message);
-        } else if (upd.callback_query) {
-          _handleCallback(upd.callback_query);
-        }
-      }
-    } catch (e) {
-      log.error("poll_loop:", e);
-      await APP.sleep(3000);
+      throw new Error('Unexpected HTML response (http ' + r.status + ')');
     }
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); }
+      catch { throw new Error('Invalid JSON response (http ' + r.status + ')'); }
+    }
+    if (!r.ok) throw new Error((data && data.error) ? data.error : ('http ' + r.status));
+    return data;
   }
 }
+function toast(msg, ms=2400) {
+  const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(toast._t); toast._t = setTimeout(()=>t.style.display='none', ms);
+}
+function price(p) {
+  if (typeof p !== 'number' || !isFinite(p)) return '—';
+  if (p >= 1000) return p.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+  if (p >= 1) return p.toFixed(4);
+  if (p >= 0.01) return p.toFixed(5);
+  return p.toFixed(7);
+}
+function pct(v) { v = Number(v)||0; return (v>=0?'+':'')+v.toFixed(2)+'%'; }
+function money(v) { v = Number(v)||0; return v>=1e9 ? (v/1e9).toFixed(2)+'B' : v>=1e6 ? (v/1e6).toFixed(1)+'M' : v>=1e3 ? (v/1e3).toFixed(0)+'K' : v.toFixed(0); }
+function ago(ts) {
+  const m = Math.max(0, Math.round((Date.now()-ts)/60000));
+  return m < 1 ? 'just now' : m < 60 ? m+'m ago' : Math.floor(m/60)+'h '+(m%60)+'m ago';
+}
+function flash(key, val) {
+  const old = PREV[key]; PREV[key] = val;
+  if (old === undefined || old === val) return '';
+  return val > old ? 'flash-up' : 'flash-dn';
+}
+
+/* ---------- data & dynamic live sync ---------- */
+function applySnapshot(data) {
+  if (!data || !data.status) return;
+  const { status, signals, watchlist, stats, btc } = data;
+  Object.assign(STATE, {
+    status,
+    signals: Array.isArray(signals) ? signals : STATE.signals,
+    watchlist: Array.isArray(watchlist) ? watchlist : STATE.watchlist,
+    stats: stats || STATE.stats,
+  });
+  if (btc && typeof btc.price === 'number') STATE.btc = btc;
+  STATE.isAdmin = !!status.is_admin;
+  document.querySelectorAll('.admin-only').forEach(el => el.style.display = STATE.isAdmin ? '' : 'none');
+  STATE.lastError = null;
+  document.querySelectorAll('.err-banner').forEach(el => el.remove());
+  LIVE.lastTick = Date.now();
+  renderHeader();
+  if (VIEW === 'watchlist' && $('#wlList')) updateWatchlist();
+  else if (VIEW !== 'settings' && VIEW !== 'users') render();
+}
+
+function showSyncBanner(msg) {
+  STATE.lastError = msg || null;
+  if (!msg) {
+    document.querySelectorAll('.err-banner').forEach(el => el.remove());
+    return;
+  }
+  const existing = $('.err-banner');
+  if (existing) {
+    const sm = existing.querySelector('small');
+    if (sm) sm.textContent = msg;
+    return;
+  }
+  const m = $('#main');
+  if (m && VIEW !== 'settings' && VIEW !== 'users') {
+    m.insertAdjacentHTML('afterbegin', errorBannerHtml());
+  }
+}
+
+async function loadAll() {
+  if (LIVE.busy) return;
+  LIVE.busy = true;
+  try {
+    const status = await api('/api/status');
+    if (status && status.authenticated === false) {
+      STATE.status = status;
+      STATE.isAdmin = false;
+      STATE.lastError = 'Open this mini app from Telegram to sign in.';
+      renderHeader();
+      render();
+      return;
+    }
+    const [sigR, wlR, stR, btcR] = await Promise.allSettled([
+      api('/api/signals'), api('/api/watchlist'), api('/api/stats'), api('/api/btc')
+    ]);
+    const signals = sigR.status === 'fulfilled' ? sigR.value : null;
+    const watchlist = wlR.status === 'fulfilled' ? wlR.value : null;
+    const stats = stR.status === 'fulfilled' ? stR.value : null;
+    const btc = btcR.status === 'fulfilled' ? btcR.value : null;
+    const errs = [sigR, wlR, stR].filter(r => r.status === 'rejected').map(r => r.reason?.message || 'request failed');
+    applySnapshot({ status, signals, watchlist, stats, btc });
+    if (errs.length) showSyncBanner(errs[0]);
+    connectStream();
+  } catch (e) {
+    const msg = e && e.message ? e.message : 'Open this page from the Telegram bot.';
+    STATE.lastError = msg;
+    if (!STATE.status) {
+      $('#main').innerHTML = `<div class="card"><div class="empty">${ic('x')}Could not load data.<br><small>${esc(msg)}</small><br><br><button class="save dirty" onclick="loadAll()" style="width:auto;margin:0 auto;padding:10px 20px">Retry</button></div></div>`;
+    } else {
+      showSyncBanner(msg);
+    }
+  } finally {
+    LIVE.busy = false;
+  }
+}
+
+function connectStream() {
+  if (typeof EventSource === 'undefined' || LIVE.es || document.hidden || !STATE.status || !STATE.status.authenticated) return;
+  try {
+    const q = INIT_DATA ? ('?init_data=' + encodeURIComponent(INIT_DATA)) : '';
+    const es = new EventSource('./api/stream' + q);
+    LIVE.es = es;
+    es.addEventListener('state', ev => {
+      LIVE.connected = true;
+      try {
+        const data = JSON.parse(ev.data);
+        applySnapshot(data);
+      } catch {}
+    });
+    es.onopen = () => { LIVE.connected = true; renderHeader(); };
+    es.onerror = () => {
+      LIVE.connected = false;
+      try { es.close(); } catch {}
+      if (LIVE.es === es) LIVE.es = null;
+      renderHeader();
+    };
+  } catch {
+    LIVE.connected = false;
+  }
+}
+
+function disconnectStream() {
+  if (LIVE.es) {
+    try { LIVE.es.close(); } catch {}
+    LIVE.es = null;
+  }
+  LIVE.connected = false;
+}
+
+function scanCountdownText(s) {
+  if (!s) return '';
+  if (!s.scanning) return 'Paused';
+  if (s.scanning_now) return 'Monitoring now…';
+  const nextClose = Math.ceil(Date.now() / 300_000) * 300_000;
+  const remS = Math.max(0, Math.ceil((nextClose - Date.now()) / 1000));
+  const mins = Math.floor(remS / 60);
+  const secs = remS % 60;
+  return `5m close ${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function updateCountdown() {
+  const s = STATE.status;
+  if (!s) return;
+  const cd = scanCountdownText(s);
+  const poolTxt = s.discovery_count ? ` · ${s.watchlist_count}/${s.discovery_count} priority` : ` · ${s.watchlist_count} coins`;
+  $('#subtitle').textContent = s.open_count + '/' + s.max_active_signals + ' active signals' + poolTxt + (cd ? ' · ' + cd : '');
+}
+
+function renderHeader() {
+  const s = STATE.status;
+  if (!s) return;
+  updateCountdown();
+  const chipsHtml =
+    `<span class="chip ${s.scanning?'green':'amber'}"><span class="dot"></span>${s.scanning?(LIVE.connected?'Live':'Scanning'):'Paused'}</span>` +
+    `<span class="chip ${s.auto_trade_enabled?(s.testnet?'amber':'red'):''}">${ic('bolt2','sm')}Auto-trade ${s.auto_trade_enabled?('ON · '+(s.testnet?'TESTNET':'LIVE')):'OFF'}</span>` +
+    (s.auto_trade_enabled && s.keys_ok === false ? `<span class="chip red">${ic('x','sm')}No API keys</span>` : '') +
+    (STATE.isAdmin ? `<span class="chip">${ic('shield','sm')}Admin</span>` : '');
+  if (chipsHtml !== LIVE.lastChips) {
+    LIVE.lastChips = chipsHtml;
+    $('#chips').innerHTML = chipsHtml;
+  }
+}
+
+/* ---------- views ---------- */
+function errorBannerHtml() {
+  if (!STATE.lastError) return '';
+  return `<div class="err-banner">${ic('x')}<div class="msg"><b>Sync notice</b><small>${esc(STATE.lastError)}</small></div><button onclick="loadAll()">Retry</button></div>`;
+}
+
+function render() {
+  const m = $('#main');
+  if ((VIEW === 'settings' || VIEW === 'users') && !STATE.isAdmin) VIEW = 'home';
+  $('#savebar').style.display = 'none';
+  if (STATE.status && STATE.status.authenticated === false) {
+    m.innerHTML = `<div class="card"><div class="empty">${ic('shield')}Authentication required.<br><small>${esc(STATE.lastError || 'Open this page from the Telegram bot.')}</small></div></div>`;
+    return;
+  }
+  if (VIEW === 'home') m.innerHTML = errorBannerHtml() + renderHome();
+  else if (VIEW === 'signals') m.innerHTML = errorBannerHtml() + renderSignals();
+  else if (VIEW === 'watchlist') { m.innerHTML = errorBannerHtml() + renderWatchlistShell(); wireWatchlist(); updateWatchlist(); }
+  else if (VIEW === 'settings' && STATE.isAdmin) renderSettings(m);
+  else if (VIEW === 'users' && STATE.isAdmin) renderUsers(m);
+}
+
+function btcCard() {
+  const b = STATE.btc;
+  if (!b || typeof b.price !== 'number' || !isFinite(b.price)) {
+    return `<div class="card btc"><div class="empty">${ic('act')}${STATE.status ? 'BTC market data unavailable.' : 'Loading BTC…'}</div></div>`;
+  }
+  const chg = Number(b.change_pct ?? 0);
+  const up = chg >= 0;
+  const rpRaw = Number(b.range_pos);
+  const rp = Number.isFinite(rpRaw) ? Math.min(100, Math.max(0, rpRaw)) : 50;
+  const fl = flash('BTC', b.price);
+  return `<div class="card btc">
+    <div class="btc-top">
+      <div class="orb">₿</div>
+      <div class="btc-name">Bitcoin<small>BTCUSDT · Perpetual</small></div>
+      <div class="btc-price"><b class="${fl}">$${price(b.price)}</b>
+        <span class="pct ${up?'up':'dn'}">${ic(up?'aup':'adown','sm')}${pct(chg)}</span></div>
+    </div>
+    <div class="hl">
+      <div class="hi"><span>${ic('up','sm')}24h High</span><b>$${price(b.high)}</b></div>
+      <div class="lo"><span>${ic('down','sm')}24h Low</span><b>$${price(b.low)}</b></div>
+    </div>
+    <div class="range"><div class="bar"><div class="pin" style="left:${rp}%"></div></div>
+      <div class="lbl"><span>Low</span><span>${rp.toFixed(0)}% of daily range</span><span>High</span></div></div>
+    <div class="btc-foot"><span>Open $${price(b.open)}</span><span>Vol $${money(b.volume_usdt)}</span></div>
+  </div>`;
+}
+
+function renderHome() {
+  const s = STATE.stats || {};
+  const open = STATE.signals.filter(x => x.status === 'OPEN');
+  const pnl = Number(s.total_pnl_pct ?? 0);
+  const pfDisp = s.profit_factor != null ? s.profit_factor : (s.total_closed > 0 && s.losses === 0 ? '∞' : '—');
+  let h = btcCard();
+  h += `<div class="grid2">
+    <div class="tile"><div class="ic green">${ic('award')}</div><b>${s.win_rate ?? '—'}${s.win_rate!=null?'%':''}</b><span>Win rate</span></div>
+    <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.total_closed ?? 0}</b><span>Closed trades</span></div>
+    <div class="tile"><div class="ic ${pnl>=0?'green':'red'}">${ic(pnl>=0?'up':'down')}</div><b class="${pnl>=0?'pos':'neg'}">${pct(pnl)}</b><span>Total PnL</span></div>
+    <div class="tile"><div class="ic violet">${ic('dollar')}</div><b>${pfDisp}</b><span>Profit factor</span></div>
+  </div>`;
+  const bs = Object.entries(s.by_setup || {});
+  if (bs.length) {
+    h += `<div class="card"><div class="card-h"><span class="ic violet">${ic('target')}</span>Performance by setup</div>` + bs.map(([k, v]) => {
+      const nm = k.replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
+      const spnl = Number(v.pnl_pct ?? 0);
+      return `<div class="row"><label>${esc(nm)}<small style="display:block;color:var(--dim);font-size:11.5px">${v.closed} closed · win ${v.win_rate ?? '—'}%</small></label>
+        <b class="${spnl>=0?'pos':'neg'}">${pct(spnl)}</b></div>`; }).join('') + `</div>`;
+  }
+  h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
+  h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
+  return h + `</div>`;
+}
+
+function sigCard(s) {
+  const long = s.direction === 'LONG';
+  const closed = s.status !== 'OPEN';
+  const livePnl = !closed && typeof s.live_pnl_pct === 'number' ? pct(s.live_pnl_pct) : '';
+  const st = closed
+    ? (s.status === 'TP' ? `<span class="pill tp">TP Hit</span>`
+      : s.status === 'SL' ? `<span class="pill sl">SL Hit</span>`
+      : `<span class="pill mute">${esc(s.status)}</span>`)
+    : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
+  const tag = s.exec_error ? `<span class="tg warn">PAPER</span>` : (s.auto_trade ? `<span class="tg">AUTO</span>` : '');
+  const setup = String(s.setup||'').replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
+  const scoreVal = Math.max(0, Math.min(100, Number(s.score) || 0));
+  const execErr = s.exec_error ? `<div class="sig-err" onclick="this.classList.toggle('open')">${esc(s.exec_error)}</div>` : '';
+  const E = Number(s.entry), SL = Number(s.sl), TP = Number(s.tp);
+  const okL = [E, SL, TP].every(v => isFinite(v) && v > 0) && SL !== TP;
+  const frac = p => Math.max(0, Math.min(100, (p - SL) / (TP - SL) * 100));
+  const cur = closed ? Number(s.close_price) : Number(s.mark_price);
+  const hasCur = isFinite(cur) && cur > 0;
+  const pinCls = closed ? (s.status === 'TP' ? 'up' : s.status === 'SL' ? 'dn' : '') : (livePnl ? (s.live_pnl_pct >= 0 ? 'up' : 'dn') : '');
+  const ladder = okL ? `<div class="ladder"><div class="lb" style="--ep:${frac(E).toFixed(1)}%"><i class="tick" style="left:${frac(E).toFixed(1)}%"></i>${hasCur ? `<i class="pin ${pinCls}" style="left:${frac(cur).toFixed(1)}%"></i>` : ''}</div></div>` : '';
+  const now = !closed && hasCur ? `<div class="now">Now ${price(cur)}</div>` : '';
+  return `<div class="sig cp">
+    <div class="sig-h"><div class="nm"><span class="sy">${esc(sym(s.symbol))}</span><span class="pill ${long?'long':'short'}">${ic(long?'aup':'adown','sm')}${esc(s.direction)}</span></div><div class="sig-r">${st}<div class="dl" data-dl="${esc(s.id)}" title="Download entry chart">${ic('dl')}</div></div></div>
+    <div class="sg-b"><span class="l">${esc(setup)}${tag ? ' · ' + tag : ''} · ${ago(s.created_ts)}</span><span class="r">Score <b>${scoreVal.toFixed(0)}</b></span></div>
+    <div class="sg-lv"><div class="s"><span>Stop</span><b>${price(s.sl)}</b></div>
+      <div class="e"><span>Entry</span><b>${price(s.entry)}</b></div>
+      <div class="t"><span>Target</span><b>${price(s.tp)}</b></div></div>
+    ${execErr}
+    ${ladder}${now}
+  </div>`;
+}
+
+function renderSignals() {
+  if (!STATE.signals.length) return `<div class="card"><div class="empty">${ic('inbox')}No signals in the last 24 hours.</div></div>`;
+  return `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Signals · 24h<span class="right">${STATE.signals.length}</span></div>${STATE.signals.map(sigCard).join('')}</div>`;
+}
+
+/* watchlist: shell is rendered once so the search box keeps focus while prices refresh */
+function renderWatchlistShell() {
+  const cats = ['All','Major','Altcoin','Meme','AI'];
+  return `<div class="card"><div class="card-h"><span class="ic">${ic('eye')}</span>Priority Watchlist<span class="right" id="wlCount"></span></div>
+    <div class="search">${ic('search')}<input id="wlQ" placeholder="Search coin…" value="${esc(WL_Q)}" autocomplete="off"></div>
+    <div class="filters">${cats.map(c=>`<div class="f ${c===WL_CAT?'on':''}" data-cat="${c}">${c}</div>`).join('')}</div>
+    <div id="wlList"></div></div>`;
+}
+function wireWatchlist() {
+  $('#wlQ').addEventListener('input', e => { WL_Q = e.target.value.trim().toUpperCase(); updateWatchlist(); });
+  document.querySelectorAll('.f').forEach(el => el.addEventListener('click', () => {
+    WL_CAT = el.dataset.cat;
+    document.querySelectorAll('.f').forEach(x => x.classList.toggle('on', x === el));
+    updateWatchlist();
+  }));
+}
+function updateWatchlist() {
+  const list = $('#wlList'); if (!list) return;
+  const rows = STATE.watchlist.filter(w => (WL_CAT==='All' || (w.category||'Altcoin')===WL_CAT) && (!WL_Q || w.symbol.includes(WL_Q)));
+  const poolN = STATE.status && STATE.status.discovery_count ? ` · ${STATE.status.discovery_count} pool` : '';
+  $('#wlCount').textContent = rows.length + ' priority' + poolN;
+  if (!rows.length) { list.innerHTML = `<div class="empty">${ic('search')}${STATE.watchlist.length?'No coin matches.':'Watchlist is discovering top opportunities…'}</div>`; return; }
+  list.innerHTML = rows.map(w => {
+    const bias = w.setup_bias && w.setup_bias !== 'NEUTRAL' ? w.setup_bias : ((w.change_pct>=0)?'LONG':'SHORT');
+    const buy = bias === 'LONG';
+    const lp = w.last_price ?? w.price;
+    const okP = typeof lp === 'number' && isFinite(lp) && lp > 0;
+    const fl = okP ? flash('W'+w.symbol, lp) : '';
+    const st = w.setup_state || 'BUILDING';
+    const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
+    const hasSetup = w.setup_type && w.setup_type !== 'NONE';
+    const setup = hasSetup ? String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase()) : '';
+    const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
+    const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
+    const entry = Number(w.entry_level);
+    const hasEntry = hasSetup && isFinite(entry) && entry > 0 && okP;
+    const away = hasEntry ? Math.abs(entry - lp) / lp * 100 : null;
+    const near = away !== null && away < 0.15;
+    const prox = away === null ? 0 : Math.max(4, Math.min(100, 100 - away / 2 * 100));
+    const chg = Number(w.change_pct) || 0;
+    const hot = st === 'READY' || st === 'SIGNALED' || near;
+    const radar = hasEntry
+      ? `<div class="radar"><div class="rl"><span>Entry <b>${price(entry)}</b></span><em class="${near?'near':''}">${away.toFixed(2)}% away</em></div>
+           <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
+      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : 'No setup yet'}</span><span>Vol $${money(w.volume_usdt)}</span></div>`;
+    return `<div class="wrow ${hasSetup ? (buy?'long':'short') : ''} ${hot?'hot':''}">
+      <div class="w-h">
+        <div class="nm"><b>${esc(sym(w.symbol))}</b><small><span class="cat">${esc(w.category||'Altcoin')}</span>${hasSetup ? `<span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>` : ''}</small></div>
+        <div class="px"><b class="${fl}">$${price(lp)}</b><small class="${chg>=0?'pos':'neg'}">${pct(chg)} 24h</small></div></div>
+      <div class="w-tags">${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span><span class="setup">${esc(setup)}</span>` : ''}<span class="pill ${stCls}" style="margin-left:auto">${esc(st)}</span></div>
+      ${radar}
+    </div>`;
+  }).join('');
+}
+
+/* settings */
+const GROUPS = [
+  ['grid','blue','Coin categories','Choose which groups the scanner can include.', [
+    ['toggle','Major coins','enable_major'],['toggle','Altcoins','enable_altcoin'],
+    ['toggle','Meme coins','enable_meme'],['toggle','AI coins','enable_ai']]],
+  ['act','cyan','Discovery & Watchlist','4h market discovery (top 50) · 15m re-eval · 5m close monitoring (top 10).', [
+    ['float','Discovery interval (hours)','discovery_interval_hours'],['int','Discovery pool size','discovery_pool_size'],
+    ['int','Priority watchlist size','priority_watchlist_size'],['int','Re-eval interval (min)','reeval_interval_min'],
+    ['int','Opportunity expiry (min)','opportunity_ttl_min'],['int','Max active signals','max_active_signals'],
+    ['float','Min 24h volume (USDT)','min_volume_usdt'],['float','Max spread %','max_spread_pct'],
+    ['int','Cooldown after close (min)','cooldown_minutes']]],
+  ['target','violet','Strategy','1H HTF + 15m EMA/ADX trend + VWAP & 5m institutional entry.', [
+    ['float','Min score (0-100)','min_score'],['float','Min R:R','min_rr'],['float','SL × ATR','sl_atr_mult'],['float','Max stop distance %','max_sl_pct'],
+    ['float','Min 15m ADX (trend strength)','min_adx_15m'],['toggle','1H Higher-Timeframe filter','use_htf_filter'],
+    ['toggle','BTC correlation filter','use_btc_filter'],['toggle','Session VWAP filter','use_vwap_filter'],
+    ['float','Max funding rate %','max_funding_rate_pct'],
+    ['float','RSI long max','rsi_long_max'],['float','RSI short min','rsi_short_min'],['float','Min volume × average','volume_mult_min'],
+    ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m']]],
+  ['zap','cyan','Setups','Turn each entry style on or off independently.', [
+    ['toggle','Liquidity sweep & reclaim','enable_sweep'],['toggle','VWAP + EMA pullback','enable_pullback'],['toggle','Trend breakout','enable_breakout']]],
+  ['up','green','Trend breakout','Strong 5m candle closing beyond the last N-candle high/low, in the 15m trend direction, on high volume.', [
+    ['int','Breakout lookback (candles)','breakout_lookback'],['float','Min body × ATR','breakout_body_atr'],
+    ['float','Min volume × average','breakout_vol_mult'],['float','Max distance from EMA (× ATR)','breakout_max_extension_atr'],
+    ['float','RSI max (long)','breakout_rsi_max'],['float','RSI min (short)','breakout_rsi_min']]],
+  ['sliders','blue','Indicators','', [
+    ['int','EMA fast (15m)','ema_fast'],['int','EMA slow (15m)','ema_slow'],['int','EMA pullback (5m)','ema_pullback'],
+    ['int','RSI period','rsi_period'],['int','ATR period','atr_period']]],
+  ['shield','amber','Risk & auto-trade','Margin sizing: position = margin × leverage. Turn it off to size by risk at the stop.', [
+    ['int','Leverage','leverage'],['toggle','Size by fixed margin','sizing_by_margin'],
+    ['float','Margin per trade (USDT)','margin_usdt'],['float','Risk per trade (if margin sizing off)','risk_usdt'],
+    ['int','Max open positions','max_open_positions'],['float','Daily loss limit (USDT, 0=off)','daily_loss_limit_usdt'],
+    ['toggle','Auto-trade enabled','auto_trade_enabled'],['toggle','Use testnet','testnet']]],
+  ['users','green','Access','', [['toggle','Require admin approval for new users','require_approval']]],
+];
+
+async function renderSettings(m) {
+  $('#savebar').style.display = 'none';
+  badFields.clear();
+  if (!STATE.settings) {
+    m.innerHTML = '<div class="skel"></div><div class="skel"></div>';
+    try { STATE.settings = await api('/api/settings'); }
+    catch(e) {
+      m.innerHTML = `<div class="card"><div class="empty">${ic('x')}Failed to load settings.<br><small>${esc(e?.message || 'Error')}</small><br><br><button class="save dirty" onclick="renderSettings($('#main'))" style="width:auto;margin:0 auto;padding:10px 20px">Retry</button></div></div>`;
+      return;
+    }
+  }
+  const s = STATE.settings; let h = '';
+  for (const [icon, color, title, note, fields] of GROUPS) {
+    h += `<div class="card"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}</div>` + (note?`<div class="muted" style="color:var(--dim);font-size:12.5px;margin:-4px 0 6px">${esc(note)}</div>`:'');
+    for (const [type, label, key] of fields) {
+      const val = s[key] ?? '';
+      h += type === 'toggle'
+        ? `<div class="row"><label>${esc(label)}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`
+        : `<div class="row"><label>${esc(label)}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(val)}"></div>`;
+    }
+    h += '</div>';
+  }
+  h += `<div class="card"><div class="card-h"><span class="ic cyan">${ic('bolt2')}</span>Binance connection</div>
+    <div class="row"><label>Test API keys<small>Checks keys, mode, position mode and balance</small></label>
+    <button class="save dirty" id="btnTest" style="width:auto;padding:10px 18px;pointer-events:auto">Test</button></div></div>`;
+  m.innerHTML = h + '<div style="height:70px"></div>';
+  $('#savebar').style.display = '';
+  wireSettings(); markDirty();
+  $('#btnTest').addEventListener('click', async () => {
+    toast('Testing Binance…', 8000);
+    try {
+      const r = await api('/api/binance');
+      toast(r.ok ? `✓ ${r.mode} · ${r.hedge_mode ? 'Hedge' : 'One-way'} mode · ${Number(r.available_usdt).toFixed(2)} USDT available`
+                 : `✗ ${r.mode}: ${r.error}`, 7000);
+    } catch (e) { toast('Test failed: ' + (e?.message || 'error')); }
+  });
+}
+function wireSettings() {
+  document.querySelectorAll('input[data-key]').forEach(inp => inp.addEventListener('input', () => {
+    const key = inp.dataset.key;
+    const raw = inp.value.trim();
+    const val = Number(raw);
+    if (!raw || !Number.isFinite(val)) {
+      inp.classList.add('bad');
+      badFields.add(key);
+      delete dirty[key];
+    } else {
+      inp.classList.remove('bad');
+      badFields.delete(key);
+      dirty[key] = val;
+    }
+    markDirty();
+  }));
+  document.querySelectorAll('[data-toggle]').forEach(el => el.addEventListener('click', () => {
+    const key = el.dataset.toggle, next = !el.classList.contains('on');
+    const apply = () => { el.classList.toggle('on', next); dirty[key] = next; markDirty(); };
+    if (key === 'testnet' && !next) {
+      const msg = 'Switch to LIVE trading with real money?';
+      if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && apply()); else if (confirm(msg)) apply();
+    } else apply();
+  }));
+}
+function markDirty() {
+  const btn = $('#saveBtn'); if (!btn) return;
+  const n = Object.keys(dirty).length;
+  btn.classList.toggle('dirty', n > 0 && badFields.size === 0);
+  $('#saveTxt').textContent = badFields.size ? 'Fix invalid number' : (n ? `Save ${n} change${n>1?'s':''}` : 'No changes');
+}
+async function saveSettings() {
+  if (badFields.size) { toast('Please enter a valid number for highlighted fields.'); return; }
+  if (!Object.keys(dirty).length) return;
+  try {
+    const res = await api('/api/settings', {method:'POST', body: JSON.stringify(dirty)});
+    if (res.errors && res.errors.length) { toast(res.errors.join('; '), 4000); return; }
+    STATE.settings = res.settings; dirty = {}; badFields.clear(); markDirty(); toast('Settings saved ✓'); loadAll();
+  } catch (e) { toast('Save failed: ' + (e?.message || 'error')); }
+}
+
+/* users */
+async function renderUsers(m) {
+  if (!STATE.users) {
+    m.innerHTML = '<div class="skel"></div>';
+    try { STATE.users = await api('/api/users'); }
+    catch(e) {
+      m.innerHTML = `<div class="card"><div class="empty">${ic('x')}Failed to load users.<br><small>${esc(e?.message || 'Error')}</small><br><br><button class="save dirty" onclick="renderUsers($('#main'))" style="width:auto;margin:0 auto;padding:10px 20px">Retry</button></div></div>`;
+      return;
+    }
+  }
+  const entries = Object.entries(STATE.users);
+  let h = `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${entries.length}</span></div>`;
+  h += entries.length ? entries.map(([id, u]) => {
+    const cls = u.status==='approved'?'tp':u.status==='blocked'?'sl':'mute';
+    return `<div class="urow"><div class="av">${esc((u.name||id).charAt(0).toUpperCase())}</div>
+      <div class="nm">${esc(u.name || id)}<small>${esc(id)} · <span class="pill ${cls}" style="padding:1px 7px">${esc(u.status)}</span></small></div>
+      <div class="acts"><div class="ib ok" data-user-action="approve:${esc(id)}">${ic('check')}</div><div class="ib no" data-user-action="block:${esc(id)}">${ic('x')}</div></div></div>`;
+  }).join('') : `<div class="empty">${ic('users')}No users yet.</div>`;
+  m.innerHTML = h + '</div>';
+  document.querySelectorAll('[data-user-action]').forEach(btn => btn.addEventListener('click', async () => {
+    const idx = btn.dataset.userAction.indexOf(':');
+    const action = btn.dataset.userAction.slice(0, idx);
+    const id = btn.dataset.userAction.slice(idx + 1);
+    try {
+      await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status: action==='approve'?'approved':'blocked'})});
+      toast(action==='approve' ? 'User approved ✓' : 'User blocked');
+    } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
+    STATE.users = null; render();
+  }));
+}
+
+
+/* ---------- entry chart image ---------- */
+function drawChart(d) {
+  const W=1080, H=720, cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  const x=cv.getContext('2d'), L=28, R=190, T=128, B=74, pw=W-L-R, ph=H-T-B;
+  const g=x.createLinearGradient(0,0,0,H); g.addColorStop(0,'#10306b'); g.addColorStop(.35,'#0a1a3c'); g.addColorStop(1,'#040916');
+  x.fillStyle=g; x.fillRect(0,0,W,H);
+  const cs=d.candles, n=cs.length, long=d.direction==='LONG';
+  let hi=Math.max(...cs.map(k=>k[2]), d.entry, d.sl, d.tp), lo=Math.min(...cs.map(k=>k[3]), d.entry, d.sl, d.tp);
+  const span=Math.max(hi-lo, Math.abs(hi)*1e-6, 1e-9), pad=span*.08; hi+=pad; lo-=pad;
+  const Y=p=>T+(hi-p)/Math.max(hi-lo,1e-9)*ph, step=pw/Math.max(1,n), X=i=>L+step*(i+.5);
+  const idxAt=ts=>{ let r=0; cs.forEach((k,i)=>{ if(k[0]<=ts) r=i; }); return r; };
+  const ei=idxAt(d.created_ts);
+  // header
+  x.fillStyle='#eaf1ff'; x.font='800 46px -apple-system,Segoe UI,Roboto,sans-serif'; x.fillText(sym(d.symbol),L,64);
+  const tw=x.measureText(sym(d.symbol)).width;
+  x.fillStyle=long?'rgba(31,209,139,.2)':'rgba(255,93,115,.2)'; x.beginPath(); x.roundRect(L+tw+18,30,150,44,22); x.fill();
+  x.fillStyle=long?'#1fd18b':'#ff5d73'; x.font='800 22px -apple-system,Segoe UI,sans-serif'; x.fillText((long?'▲ ':'▼ ')+d.direction,L+tw+40,60);
+  x.fillStyle='#8fa4cf'; x.font='500 22px -apple-system,Segoe UI,sans-serif';
+  x.fillText('5m · '+new Date(d.created_ts).toLocaleString()+(d.score?'  ·  Score '+d.score:''),L,100);
+  if (d.status && d.status!=='OPEN') {
+    const lab=d.status+(d.pnl_pct!=null?'  '+pct(d.pnl_pct):''), ok=d.status==='TP';
+    x.font='800 24px -apple-system,Segoe UI,sans-serif'; const w=x.measureText(lab).width+36;
+    x.fillStyle=ok?'rgba(31,209,139,.2)':'rgba(255,93,115,.2)'; x.beginPath(); x.roundRect(W-L-w,30,w,46,23); x.fill();
+    x.fillStyle=ok?'#1fd18b':'#ff5d73'; x.fillText(lab,W-L-w+18,62);
+  }
+  // grid + axis
+  x.strokeStyle='rgba(38,67,131,.55)'; x.lineWidth=1; x.fillStyle='#5f759f'; x.font='500 20px -apple-system,Segoe UI,sans-serif';
+  for (let i=0;i<=5;i++){ const p=lo+(hi-lo)*i/5, y=Y(p); x.beginPath(); x.moveTo(L,y); x.lineTo(L+pw,y); x.stroke(); x.fillText(price(p),L+pw+12,y+7); }
+  // risk / reward zones
+  x.fillStyle='rgba(31,209,139,.09)'; x.fillRect(L,Math.min(Y(d.entry),Y(d.tp)),pw,Math.abs(Y(d.entry)-Y(d.tp)));
+  x.fillStyle='rgba(255,93,115,.09)'; x.fillRect(L,Math.min(Y(d.entry),Y(d.sl)),pw,Math.abs(Y(d.entry)-Y(d.sl)));
+  // candles
+  const bw=Math.max(2,step*.62);
+  cs.forEach((k,i)=>{ const up=k[4]>=k[1], col=up?'#1fd18b':'#ff5d73'; x.strokeStyle=col; x.fillStyle=col; x.lineWidth=2;
+    x.beginPath(); x.moveTo(X(i),Y(k[2])); x.lineTo(X(i),Y(k[3])); x.stroke();
+    const y1=Y(Math.max(k[1],k[4])), h=Math.max(2,Math.abs(Y(k[1])-Y(k[4]))); x.fillRect(X(i)-bw/2,y1,bw,h); });
+  // level lines + labels
+  const level=(p,col,lab)=>{ const y=Y(p); x.strokeStyle=col; x.lineWidth=2; x.setLineDash([10,7]); x.beginPath(); x.moveTo(L,y); x.lineTo(L+pw,y); x.stroke(); x.setLineDash([]);
+    const t=lab+' '+price(p); x.font='800 19px -apple-system,Segoe UI,sans-serif'; const w=x.measureText(t).width+20;
+    x.fillStyle=col; x.beginPath(); x.roundRect(W-R+4,y-15,Math.min(w,R-10),30,9); x.fill(); x.fillStyle='#04101f'; x.fillText(t,W-R+14,y+7); };
+  level(d.tp,'#1fd18b','TP'); level(d.sl,'#ff5d73','SL'); level(d.entry,'#3d8bff','ENTRY');
+  // entry marker
+  x.strokeStyle='rgba(106,169,255,.7)'; x.lineWidth=2; x.setLineDash([4,6]); x.beginPath(); x.moveTo(X(ei),T); x.lineTo(X(ei),T+ph); x.stroke(); x.setLineDash([]);
+  x.fillStyle='#fff'; x.strokeStyle='#3d8bff'; x.lineWidth=5; x.beginPath(); x.arc(X(ei),Y(d.entry),9,0,7); x.fill(); x.stroke();
+  if (d.closed_ts && d.close_price) { const ci=idxAt(d.closed_ts), ok=d.status==='TP';
+    x.fillStyle='#fff'; x.strokeStyle=ok?'#1fd18b':'#ff5d73'; x.beginPath(); x.arc(X(ci),Y(d.close_price),9,0,7); x.fill(); x.stroke(); }
+  x.fillStyle='#5f759f'; x.font='600 20px -apple-system,Segoe UI,sans-serif'; x.fillText('⚡ BaraxBot  ·  entry chart',L,H-26);
+  return cv;
+}
+function showImage(url, name) {
+  if (LIVE.chartUrl) { try { URL.revokeObjectURL(LIVE.chartUrl); } catch {} }
+  LIVE.chartUrl = url;
+  $('#imgprev').src = url; const a = $('#imgsave'); a.href = url; a.download = name; $('#imgmodal').style.display = 'flex';
+}
+async function downloadChart(id) {
+  toast('Preparing chart…');
+  try {
+    const d = await api('/api/chart?id=' + encodeURIComponent(id));
+    if (!d.candles || !d.candles.length) throw new Error('no candles');
+    const blob = await new Promise(r => drawChart(d).toBlob(r, 'image/png'));
+    if (!blob) throw new Error('chart render failed');
+    const name = sym(d.symbol) + '_' + d.direction + '_entry.png';
+    const file = new File([blob], name, {type:'image/png'});
+    if (navigator.canShare && navigator.canShare({files:[file]})) {
+      try { await navigator.share({files:[file], title:name}); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    showImage(URL.createObjectURL(blob), name);
+  } catch (e) { toast('Chart not available: ' + (e?.message || 'error')); }
+}
+$('#main').addEventListener('click', e => { const b = e.target.closest('[data-dl]'); if (b) downloadChart(b.dataset.dl); });
+$('#imgclose').addEventListener('click', () => { $('#imgmodal').style.display = 'none'; });
+
+/* navigation */
+$('#saveBtn').addEventListener('click', saveSettings);
+document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  tab.classList.add('active'); VIEW = tab.dataset.view;
+  if (VIEW === 'settings') { STATE.settings = null; dirty = {}; badFields.clear(); }
+  if (VIEW === 'users') STATE.users = null;
+  window.scrollTo({top:0});
+  render();
+}));
+
+loadAll();
+setInterval(() => {
+  if (document.hidden) return;
+  if (STATE.status) updateCountdown();
+}, 1000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (STATE.status && STATE.status.authenticated === false) return;
+  if (!LIVE.connected || Date.now() - LIVE.lastTick > 5500) {
+    loadAll();
+  }
+}, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    disconnectStream();
+  } else {
+    loadAll();
+  }
+});
+</script>
+</body>
+</html>
