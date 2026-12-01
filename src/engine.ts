@@ -3002,3 +3002,5 @@ async function _isHedge(client: BinanceFuturesClient): Promise<boolean> {
 
 async function _positionQty(
   client: BinanceFuturesClient,
+
+
