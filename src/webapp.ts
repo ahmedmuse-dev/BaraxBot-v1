@@ -196,6 +196,13 @@ export function createApp() {
     return res.json({ scanning: APP.RT.scanning });
   });
 
+  app.post("/api/signals/reset", (req: Request, res: Response) => {
+    const { isAdmin } = authenticate(req);
+    if (!isAdmin) return res.status(403).json({ error: "forbidden" });
+    if (req.body?.confirm !== true) return res.status(400).json({ error: "confirmation required" });
+    return res.json({ ok: true, ...APP.resetSignalData() });
+  });
+
   app.get("/api/stream", (req: Request, res: Response) => {
     const { chatId, isAdmin } = authenticate(req);
     if (!chatId) return res.status(401).json({ error: "unauthorized" });
