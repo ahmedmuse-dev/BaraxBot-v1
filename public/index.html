@@ -217,6 +217,39 @@
   .ib{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);cursor:pointer;}
   .ib.ok{color:var(--green);border-color:rgba(31,209,139,.35);} .ib.no{color:var(--red);border-color:rgba(255,93,115,.35);}
 
+
+  /* users v2 */
+  .u-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px;}
+  .u-sum div{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center;min-width:0;}
+  .u-sum b{display:block;font-size:clamp(15px,4.6vw,19px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .u-sum span{display:block;margin-top:2px;font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);}
+  .ucard{position:relative;border:1px solid var(--line);background:linear-gradient(180deg,rgba(15,33,71,.75),rgba(8,18,40,.85));border-radius:18px;padding:14px 14px 12px 17px;margin-bottom:12px;overflow:hidden;}
+  .ucard:last-child{margin-bottom:0;}
+  .ucard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--line2);}
+  .ucard.approved::before{background:var(--green);} .ucard.pending::before{background:var(--amber);} .ucard.blocked::before{background:var(--red);}
+  .ucard.pending{border-color:rgba(255,181,68,.4);box-shadow:0 0 0 1px rgba(255,181,68,.12);}
+  .u-top{display:flex;align-items:center;gap:12px;}
+  .ucard .av{width:44px;height:44px;font-size:17px;}
+  .ucard.pending .av{background:linear-gradient(135deg,#ffb544,#ff8a1f);} .ucard.blocked .av{background:linear-gradient(135deg,#ff5d73,#b32a40);}
+  .u-id{min-width:0;flex:1;} .u-id b{display:block;font-size:16px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .u-id small{display:flex;align-items:center;gap:6px;margin-top:3px;color:var(--dim);font-size:11.5px;font-weight:600;flex-wrap:wrap;}
+  .u-id .uid{cursor:pointer;padding:1px 7px;border-radius:99px;background:rgba(143,164,207,.12);color:var(--sub);font-variant-numeric:tabular-nums;}
+  .u-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;}
+  .u-badges .pill{padding:3px 9px;font-size:10.5px;}
+  .u-stats{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:8px;margin-top:12px;}
+  .u-stats div{background:rgba(4,9,22,.42);border:1px solid var(--line);border-radius:12px;padding:8px 10px;min-width:0;}
+  .u-stats span{display:block;font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);}
+  .u-stats b{display:block;margin-top:2px;font-size:clamp(13px,3.8vw,15.5px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .u-stats small{display:block;margin-top:1px;font-size:10.5px;color:var(--dim);font-weight:600;}
+  .u-wr{height:4px;border-radius:99px;background:var(--line);margin-top:5px;overflow:hidden;} .u-wr i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--green));}
+  .u-ctl{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:9px 12px;border-radius:12px;background:rgba(61,139,255,.07);border:1px solid var(--line);}
+  .u-ctl label{font-size:13px;font-weight:700;min-width:0;} .u-ctl label small{display:block;font-size:11px;font-weight:500;color:var(--dim);}
+  .u-act{display:flex;gap:8px;margin-top:12px;}
+  .u-act button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:10px;border-radius:12px;font-size:13px;font-weight:800;cursor:pointer;border:1px solid var(--line);background:rgba(4,9,22,.4);color:var(--sub);}
+  .u-act button.ok{color:var(--green);border-color:rgba(31,209,139,.4);background:rgba(31,209,139,.1);}
+  .u-act button.no{color:var(--red);border-color:rgba(255,93,115,.4);background:rgba(255,93,115,.08);}
+  .u-act button:active{transform:scale(.97);}
+
   .card.col .card-h{margin:0;cursor:pointer;user-select:none;}
   .card.col.open .card-h{margin-bottom:12px;}
   .card.col .card-b{display:none;} .card.col.open .card-b{display:block;}
@@ -944,43 +977,96 @@ async function renderMySettings(m) {
 }
 
 /* users */
+let USR_F = 'all';
+function joinedTxt(ts) {
+  if (!ts) return '';
+  const d = Math.floor((Date.now() - ts) / 86400000);
+  return d < 1 ? 'joined today' : d === 1 ? 'joined yesterday' : d < 30 ? 'joined ' + d + 'd ago' : 'joined ' + new Date(ts).toLocaleDateString();
+}
 async function renderUsers(m) {
   if (!STATE.users) {
-    m.innerHTML = '<div class="skel"></div>';
+    m.innerHTML = '<div class="skel"></div><div class="skel"></div>';
     try { STATE.users = await api('/api/users'); }
     catch(e) {
       m.innerHTML = `<div class="card"><div class="empty">${ic('x')}Failed to load users.<br><small>${esc(e?.message || 'Error')}</small><br><br><button class="save dirty" onclick="renderUsers($('#main'))" style="width:auto;margin:0 auto;padding:10px 20px">Retry</button></div></div>`;
       return;
     }
   }
-  const entries = Object.entries(STATE.users);
-  let h = `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${entries.length}</span></div>`;
-  h += entries.length ? entries.map(([id, u]) => {
-    const cls = u.status==='approved'?'tp':u.status==='blocked'?'sl':'mute';
-    return `<div class="urow"><div class="av">${esc((u.name||id).charAt(0).toUpperCase())}</div>
-      <div class="nm">${esc(u.name || id)}<small>${esc(id)} · <span class="pill ${cls}" style="padding:1px 7px">${esc(u.status)}</span>${u.has_keys ? ' · <span class="pill open" style="padding:1px 7px">keys</span>' : ''}${u.auto_enabled ? ' · <span class="pill tp" style="padding:1px 7px">auto ON</span>' : ''}</small>
-        ${u.status==='approved' ? `<small>${u.trades||0} trades · ${u.win_rate!=null?u.win_rate+'% win · ':''}<span class="${(u.pnl_usdt||0)>=0?'pos':'neg'}">${(u.pnl_usdt||0)>=0?'+':''}${Number(u.pnl_usdt||0).toFixed(2)} USDT</span>${u.open?' · '+u.open+' open':''}</small>
-        <small style="display:flex;align-items:center;gap:8px;margin-top:6px">Auto-trade (LIVE) <span class="toggle ${u.allow_auto?'on':''}" data-allow="${esc(id)}" style="transform:scale(.8);transform-origin:left center"><i></i></span></small>` : ''}</div>
-      <div class="acts"><div class="ib ok" data-user-action="approve:${esc(id)}">${ic('check')}</div><div class="ib no" data-user-action="block:${esc(id)}">${ic('x')}</div></div></div>`;
-  }).join('') : `<div class="empty">${ic('users')}No users yet.</div>`;
+  const all = Object.entries(STATE.users).map(([id, u]) => Object.assign({id}, u));
+  const cnt = { all: all.length, pending: 0, approved: 0, blocked: 0 };
+  all.forEach(u => { if (cnt[u.status] !== undefined) cnt[u.status]++; });
+  const autoLive = all.filter(u => u.status === 'approved' && u.allow_auto && u.auto_enabled && u.has_keys).length;
+  const totPnl = all.reduce((a, u) => a + (Number(u.pnl_usdt) || 0), 0);
+  const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
+  const order = { pending: 0, approved: 1, blocked: 2 };
+  const rows = all.filter(u => USR_F === 'all' || u.status === USR_F)
+    .sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0));
+
+  let h = `<div class="u-sum">
+    <div><b>${cnt.all}</b><span>Users</span></div>
+    <div><b class="${cnt.pending ? '' : ''}" style="${cnt.pending ? 'color:var(--amber)' : ''}">${cnt.pending}</b><span>Pending</span></div>
+    <div><b style="color:var(--green)">${autoLive}</b><span>Auto ON</span></div>
+    <div><b class="${totPnl >= 0 ? 'pos' : 'neg'}">${sg(totPnl)}</b><span>PnL USDT</span></div>
+  </div>`;
+  h += `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${rows.length}</span></div>
+    <div class="filters">${[['all','All'],['pending','Pending'],['approved','Approved'],['blocked','Blocked']].map(([k, l]) => `<div class="f ${USR_F === k ? 'on' : ''}" data-uf="${k}">${l} · ${cnt[k]}</div>`).join('')}</div>`;
+
+  h += rows.length ? rows.map(u => {
+    const id = u.id, nm = u.name || id, ap = u.status === 'approved';
+    const cls = ap ? 'tp' : u.status === 'blocked' ? 'sl' : 'warn';
+    const pnl = Number(u.pnl_usdt) || 0, wr = u.win_rate;
+    const live = ap && u.allow_auto && u.auto_enabled && u.has_keys;
+    const badges = [
+      u.has_keys ? `<span class="pill open">${ic('check','sm')}API keys</span>` : `<span class="pill mute">No keys</span>`,
+      live ? `<span class="pill tp">${ic('bolt2','sm')}Auto ON</span>` : `<span class="pill mute">Auto OFF</span>`,
+      ap ? (u.allow_auto ? `<span class="pill tp">LIVE allowed</span>` : `<span class="pill warn">LIVE closed</span>`) : '',
+      u.open ? `<span class="pill open">${u.open} open</span>` : ''
+    ].join('');
+    const stats = ap ? `<div class="u-stats">
+      <div><span>PnL</span><b class="${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}</b><small>USDT</small></div>
+      <div><span>Win rate</span><b>${wr != null ? wr + '%' : '—'}</b><div class="u-wr"><i style="width:${wr != null ? Math.max(0, Math.min(100, wr)) : 0}%"></i></div></div>
+      <div><span>Trades</span><b>${u.trades || 0}</b><small>closed</small></div></div>` : '';
+    const ctl = ap ? `<div class="u-ctl"><label>Auto-trade (LIVE)<small>${u.allow_auto ? 'User may trade live' : 'Closed for this user'}</small></label>
+      <div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}"><i></i></div></div>` : '';
+    const acts = `<div class="u-act">${!ap ? `<button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>` : ''}${u.status !== 'blocked' ? `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>` : ''}</div>`;
+    return `<div class="ucard ${esc(u.status)}">
+      <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
+        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">ID ${esc(id)}</span>${u.joined_ts ? '<span>' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
+        <span class="pill ${cls}">${esc(u.status)}</span></div>
+      <div class="u-badges">${badges}</div>
+      ${stats}${ctl}${acts}
+    </div>`;
+  }).join('') : `<div class="empty">${ic('users')}No users here.</div>`;
   m.innerHTML = h + '</div>';
+
+  const refresh = async () => { try { STATE.users = await api('/api/users'); } catch { STATE.users = null; } render(); };
+  document.querySelectorAll('[data-uf]').forEach(el => el.addEventListener('click', () => { USR_F = el.dataset.uf; render(); }));
+  document.querySelectorAll('[data-copy]').forEach(el => el.addEventListener('click', () => {
+    try { navigator.clipboard.writeText(el.dataset.copy); toast('ID copied'); } catch { toast(el.dataset.copy); }
+  }));
   document.querySelectorAll('[data-allow]').forEach(el => el.addEventListener('click', async () => {
     const id = el.dataset.allow, next = !el.classList.contains('on');
     try {
       await api('/api/users/' + encodeURIComponent(id) + '/allow', {method:'POST', body: JSON.stringify({allow: next})});
       toast(next ? 'Auto-trade opened for user ✓' : 'Auto-trade closed for user');
     } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
-    STATE.users = null; render();
+    refresh();
   }));
   document.querySelectorAll('[data-user-action]').forEach(btn => btn.addEventListener('click', async () => {
     const idx = btn.dataset.userAction.indexOf(':');
     const action = btn.dataset.userAction.slice(0, idx);
     const id = btn.dataset.userAction.slice(idx + 1);
-    try {
-      await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status: action==='approve'?'approved':'blocked'})});
-      toast(action==='approve' ? 'User approved ✓' : 'User blocked');
-    } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
-    STATE.users = null; render();
+    const run = async () => {
+      try {
+        await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status: action==='approve'?'approved':'blocked'})});
+        toast(action==='approve' ? 'User approved ✓' : 'User blocked');
+      } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
+      refresh();
+    };
+    if (action === 'block') {
+      const msg = 'Block this user?';
+      if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && run()); else if (confirm(msg)) run();
+    } else run();
   }));
 }
 
