@@ -1,64 +1,50 @@
-# BaraxBot (clean rewrite)
+# BaraxBot — Clean EMA Pullback Strategy
 
-A from-scratch, 3-file Binance USDⓈ-M Futures scalping bot.
+BaraxBot is a Binance USDⓈ-M Futures scanner and Telegram Mini App built with **Node.js + TypeScript + Express**, running **one unified trading strategy only: EMA Pullback (`EMA 9 / 21 / 50`)** across four timeframes (`4H → 1H → 15M → 5M`).
 
-- `app.py` — the whole engine: settings, the Binance Futures REST client
-  (HMAC-SHA256 signed, mainnet + testnet), the scanner (dynamic USDT-perp
-  universe → four-category filter → 100 most-active candidates → top-30
-  watchlist → one clean scalping setup),
-  the Top-2 signal rotation, and auto-trade order placement/monitoring.
-- `telegram.py` — **notifications only**. `/start` registers a user and
-  hands them the webapp button; admin approves/blocks new users with
-  inline buttons; every signal open/close is pushed as a plain-text
-  message. No settings or stats commands live here on purpose.
-- `webapp.py` — the **primary UI** (user + admin), served as a Telegram
-  Mini App: live signals, stats, watchlist for everyone; a working
-  settings editor (dirty-tracking Save button), user approval, and
-  auto-trade controls for the admin.
+## Architecture
 
-## Strategy (one clean setup, built for scalping)
+- `server.ts` — Application entry point launching the scanner loop, paper close monitor, Binance order reconciliation, Telegram bot polling, and the Express WebApp.
+- `src/engine.ts` — Core trading engine:
+  - Binance USDⓈ-M Futures REST client (`mainnet` + `testnet`) with HMAC-SHA256 signing, caching, single-flight deduplication, concurrency limits, rate-limit backoff, and retries.
+  - Shared technical indicators (`EMA 9`, `EMA 21`, `EMA 50`, `RSI 14`, `ATR 14`, `Volume SMA 20`) computed once per timeframe.
+  - Multi-timeframe **EMA Pullback Strategy** (`4H` direction → `1H` trend confirmation → `15M` EMA 21 pullback & structure check → `5M` closed-candle + Volume SMA 20 confirmation).
+  - Smart Coin Scanner: discovers the **Top 100** most active tradable USDT-M perpetual contracts every 4 hours, ranks and shortlists the **Best 30** coins, and monitors closed `5M` candles.
+  - Signal quality & rotation: minimum score **80 / 100**, max **3** active signals, strict same-symbol, same-candle, and same-pullback (`pullback_id`) duplicate guards.
+  - Risk management: structure + ATR stop-loss, default minimum **1:2** Risk/Reward (`min_rr: 2.0`), and strict protection against ever widening stop-losses.
+- `src/telegram.ts` — Telegram notifications and admin user-approval workflow.
+- `src/multiuser.ts` — Multi-user encrypted Binance API key storage and per-user copy-execution.
+- `src/webapp.ts` & `public/index.html` — Telegram Mini App UI (Home, Signals, Watchlist, Settings, Diagnostics, and Admin User Management) synced in real time via SSE (`/api/stream`).
 
-15m EMA(21/55) trend filter (with an ATR% volatility band so dead or
-insanely wild symbols are skipped) → on the 5m chart, price pulls back to
-the EMA(20), RSI cools into the pullback zone, and a rejection candle on
-above-average volume confirms re-entry in the trend direction. Stop-loss
-is ATR-based (1.2× 5m ATR beyond the rejection wick), take-profit is set
-by your configured minimum R:R. Every candidate is scored 0-100 and only
-the top `max_active_signals` (default 2 — a strict rotation, matching the
-original "Top 2 active signals" idea) are open at once.
+## Multi-Timeframe Strategy (`EMA 9 / 21 / 50`)
 
-## Coin categories
+| Timeframe | Purpose |
+|---|---|
+| `4H` | Overall market direction (`EMA 9 > EMA 21 > EMA 50` and price `> EMA 50` for LONG; opposite for SHORT) |
+| `1H` | Trend confirmation in the `4H` direction |
+| `15M` | Pullback toward `EMA 21` while preserving `EMA 50` & swing structure |
+| `5M` | Closed confirmation candle + Volume `>= Volume SMA 20` multiplier (no look-ahead bias) |
 
-The scanner supports four selectable groups in the admin Settings page:
+## Setup & Deployment
 
-- Major Coins (BTC, ETH, BNB, SOL, XRP)
-- Altcoins (the remaining eligible USDT perpetual assets)
-- Meme Coins (a curated symbol classification)
-- AI Coins (a curated symbol classification)
-
-Known DeFi, Gaming/Metaverse and RWA symbols are excluded. Category
-classification is symbol-based and curated, not an authoritative live
-sector taxonomy; newly listed or ambiguous assets may need their symbol
-added to the appropriate set in `app.py`. Each category can be enabled
-or disabled independently. The scanner ranks eligible symbols by a
-movement score (24h absolute change and 24h range), selects the top 100
-pool, then monitors the top 30 by default.
-
-## Setup
-
-```
-pip install -r requirements.txt --break-system-packages
-cp .env.example .env   # fill in your bot token, admin id, webapp url, keys
-python3 app.py
+```bash
+npm install --include=dev
+cp .env.example .env   # Configure TELEGRAM_BOT_TOKEN, TELEGRAM_ADMIN_ID, WEBAPP_URL, etc.
+npm run build
+npm start
 ```
 
-`DATA_DIR` holds `settings.json`, `signals.json`, `users.json` — plain
-JSON, no database needed.
+Development mode & tests:
 
-## Important — validate live before trusting real funds
+```bash
+npm run dev    # Runs TypeScript server via tsx
+npm run lint   # Runs tsc --noEmit
+npm test       # Runs unit & integration test suite
+```
 
-This package was syntax-checked locally. Actual Binance REST calls,
-order placement, Telegram delivery, and live market behavior have not
-been verified in this environment. Start with `testnet=true` and
-`auto_trade_enabled=false`, confirm the scanner and notifications, then
-test auto-trading on Binance Testnet before considering live funds.
+## Safety Defaults & Verification Status
+
+- `auto_trade_enabled` defaults to `false`.
+- `testnet` defaults to `true`.
+- Persistent JSON state (`settings.json`, `signals.json`, `users.json`, `discovery.json`, `watchlist.json`) is stored in `DATA_DIR` (defaults to `./data`). Set `DATA_DIR` to a persistent disk mount in production.
+- Authenticated Binance order execution and live Telegram bot delivery require valid runtime credentials (`BINANCE_*` keys and `TELEGRAM_BOT_TOKEN`) and should be validated on Binance Testnet before enabling live trading.
