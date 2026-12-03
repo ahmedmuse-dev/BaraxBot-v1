@@ -9,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "V-3.0";
+export const BUILD = "barax-pullback-3.0";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -21,7 +21,7 @@ const BINANCE_API_SECRET = (process.env.BINANCE_API_SECRET || "").trim();
 const BINANCE_TESTNET_API_KEY = (process.env.BINANCE_TESTNET_API_KEY || "").trim();
 const BINANCE_TESTNET_API_SECRET = (process.env.BINANCE_TESTNET_API_SECRET || "").trim();
 
-export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "/data");
+export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 } catch {
@@ -889,11 +889,19 @@ export function hasGap(candles: Candle[], intervalMs: number, tail = 60): boolea
 }
 
 // ---------------------------------------------------------------------------
-// EMA PULLBACK STRATEGY (EMA 9 / 21 / 50) - the only strategy in the bot
+// EMA PULLBACK STRATEGY (EMA 9 / 21 / 50) - the primary setup in the bot
 //   4H  market direction
 //   1H  trend confirmation
-//   15M pullback toward EMA 21
+//   15M pullback toward EMA 21, OR (when no pullback ever forms) a fresh
+//       momentum breakout of the recent 15M range in the same direction
 //   5M  entry confirmation candle (closed candles only, no look-ahead)
+//
+// Why the MOMENTUM path exists: EMA21 lags. In a fast, sustained move (e.g. a
+// one-directional crash or spike) price can run away from EMA21 for hours
+// without ever retracing within `pullback_lookback` candles of it, so the
+// pullback-only trigger never fires and the bot stays silent through the
+// whole move. MOMENTUM catches that case by entering on a fresh breakout of
+// the recent range instead of waiting for a touch of EMA21.
 // ---------------------------------------------------------------------------
 export const STRATEGY = {
   id: "EMA_PULLBACK",
@@ -911,9 +919,15 @@ export const FETCH_LIMIT: Record<Frame, number> = { "4h": 100, "1h": 100, "15m":
 const STRUCT_REF_BARS = 12; // candles before the pullback used as the swing reference
 const MAX_RUN_BARS = 40; // longest pullback episode we track
 const MIN_RISK_ATR = 0.5; // a stop tighter than this (x 15m ATR) is noise
-const CHASE_ATR = 1.2; // entry may not be further than this (x 15m ATR) from the 15m EMA 21
+const CHASE_ATR = 1.2; // pullback entry may not be further than this (x 15m ATR) from the 15m EMA 21
 const MIN_BODY_RATIO = 0.4;
 const MIN_CLOSE_LOCATION = 0.6;
+
+// Momentum breakout (no-pullback continuation) tuning
+const MOM_LOOKBACK = 8; // 15m candles whose range must be broken to count as a fresh move
+const MOM_BREAK_ATR = 0.15; // the new extreme must clear that range by this many ATR
+const MOM_MAX_RUN_ATR = 3.0; // beyond this distance from EMA21 the move is too extended to chase
+const MOM_CHASE_ATR = 2.2; // 5M confirmation may sit this far from the breakout level (continuation, not a touch)
 
 export type Dir = "LONG" | "SHORT";
 export type Bias = Dir | "NEUTRAL";
@@ -1050,6 +1064,73 @@ export function detectPullback15m(c15: Candle[], dir: Dir, S: Settings): Pullbac
   return { ...res, ok: true, reason: undefined, start: c15[start].time, extreme, swing, touchAtr };
 }
 
+export interface MomentumResult {
+  ok: boolean;
+  reason?: "no_data" | "too_extended" | "no_breakout";
+  ema21: number;
+  atr: number;
+  atrPct: number;
+  rsi: number;
+  distAtr: number; // |last close - EMA21| in ATR units
+  proxPct: number; // same distance in % of price
+  level?: number; // the recent-range extreme price broke through (the breakout trigger)
+  swing?: number; // the opposite extreme of that same range, used as the structural stop
+  start?: number; // open time of the breakout candle (identifies this episode)
+}
+
+/**
+ * 15M momentum continuation: tried only when detectPullback15m finds the trend aligned but
+ * no pullback has formed ("no_pullback"). Price must break a fresh extreme beyond the last
+ * `MOM_LOOKBACK` candles in the trade direction, and not already be too far from EMA21 to chase.
+ */
+export function detectMomentum15m(c15: Candle[], dir: Dir, S: Settings): MomentumResult {
+  const empty: MomentumResult = {
+    ok: false, reason: "no_data", ema21: 0, atr: 0, atrPct: 0, rsi: 50, distAtr: 99, proxPct: 99,
+  };
+  if (c15.length < BARS_NEEDED["15m"]) return empty;
+  const E = STRATEGY.ema;
+  const long = dir === "LONG";
+  const closes = c15.map((x) => x.close);
+  const e21 = emaSeries(closes, E.mid);
+  const n = closes.length - 1;
+  const price = closes[n];
+  const a = atr(c15, STRATEGY.atrPeriod);
+  if (!(a > 0) || !(price > 0)) return empty;
+  const r = rsi(closes, STRATEGY.rsiPeriod);
+  const distAtr = Math.abs(price - e21[n]) / a;
+  const res: MomentumResult = {
+    ok: false,
+    ema21: e21[n],
+    atr: a,
+    atrPct: (a / price) * 100,
+    rsi: r,
+    distAtr,
+    proxPct: (Math.abs(price - e21[n]) / price) * 100,
+  };
+  if (!(distAtr <= MOM_MAX_RUN_ATR)) return { ...res, reason: "too_extended" };
+
+  void S; // reserved for future per-user tuning of the momentum gate
+  const L = Math.max(3, Math.trunc(MOM_LOOKBACK));
+  const from = Math.max(0, n - L);
+  let level = long ? -Infinity : Infinity; // extreme in the trade direction = the level to break
+  let swing = long ? Infinity : -Infinity; // opposite extreme = structural invalidation point
+  for (let i = from; i < n; i++) {
+    if (long) {
+      level = Math.max(level, c15[i].high);
+      swing = Math.min(swing, c15[i].low);
+    } else {
+      level = Math.min(level, c15[i].low);
+      swing = Math.max(swing, c15[i].high);
+    }
+  }
+  if (!Number.isFinite(level) || !Number.isFinite(swing)) return { ...res, reason: "no_breakout" };
+
+  const broke = long ? price > level + MOM_BREAK_ATR * a : price < level - MOM_BREAK_ATR * a;
+  if (!broke) return { ...res, reason: "no_breakout" };
+
+  return { ...res, ok: true, reason: undefined, level, swing, start: c15[n].time };
+}
+
 export interface ConfirmResult {
   ok: boolean;
   reason?: "no_data" | "candle" | "volume" | "extended";
@@ -1063,7 +1144,13 @@ export interface ConfirmResult {
 }
 
 /** 5M entry confirmation: a closed candle in the trade direction, with volume, close to the pullback zone. */
-export function confirmEntry5m(c5: Candle[], dir: Dir, S: Settings, ref: { ema21: number; atr: number }): ConfirmResult {
+export function confirmEntry5m(
+  c5: Candle[],
+  dir: Dir,
+  S: Settings,
+  ref: { ema21: number; atr: number },
+  maxChaseAtr: number = CHASE_ATR
+): ConfirmResult {
   const none: ConfirmResult = { ok: false, reason: "no_data", price: 0, low: 0, high: 0, barTs: 0, volRatio: 0, bodyRatio: 0, closeLoc: 0 };
   if (c5.length < BARS_NEEDED["5m"]) return none;
   const long = dir === "LONG";
@@ -1086,7 +1173,7 @@ export function confirmEntry5m(c5: Candle[], dir: Dir, S: Settings, ref: { ema21
     : last.close < last.open && last.close < prev.close && last.close < e9;
   if (!candleOk || bodyRatio < MIN_BODY_RATIO || closeLoc < MIN_CLOSE_LOCATION) return { ...base, reason: "candle" };
   if (!(volRatio >= S.volume_mult_min)) return { ...base, reason: "volume" };
-  if (Math.abs(last.close - ref.ema21) > CHASE_ATR * ref.atr) return { ...base, reason: "extended" };
+  if (Math.abs(last.close - ref.ema21) > maxChaseAtr * ref.atr) return { ...base, reason: "extended" };
   return { ...base, ok: true };
 }
 
@@ -1227,6 +1314,85 @@ export function buildPullbackSignal(
   };
 }
 
+/**
+ * Score 0..100 for a MOMENTUM (no-pullback) entry: 4H trend 15 + 1H trend 15 + breakout
+ * freshness 20 + 5M candle 15 + volume 15 + RSI-on-side 10 + liquidity 5 + stop quality 5.
+ * Mirrors scorePullback but replaces "touch quality" with "how fresh/un-extended the breakout is".
+ */
+export function scoreMomentum(
+  dir: Dir,
+  mom: MomentumResult,
+  cf: ConfirmResult,
+  ctx: SignalContext,
+  riskAtr: number,
+  S: Settings
+): number {
+  const freshQ = clamp01(1 - mom.distAtr / MOM_MAX_RUN_ATR);
+  const candleQ = (clamp01((cf.bodyRatio - 0.3) / 0.5) + clamp01((cf.closeLoc - 0.5) / 0.4)) / 2;
+  const volQ = clamp01(0.4 + (0.6 * (cf.volRatio - S.volume_mult_min)) / 1.0);
+  const rsiOnSide = dir === "LONG" ? mom.rsi > 50 : mom.rsi < 50;
+  const rsiQ = rsiOnSide ? 1 : 0.3;
+  const stopQ = riskAtr >= 0.8 && riskAtr <= 1.6 ? 1 : riskAtr < 0.8 ? clamp01((riskAtr - 0.4) / 0.4) : clamp01(1 - (riskAtr - 1.6) / 1.4);
+  const score =
+    15 * ctx.bias4h.strength +
+    15 * ctx.trend1h.strength +
+    20 * freshQ +
+    15 * candleQ +
+    15 * volQ +
+    10 * rsiQ +
+    5 * clamp01(ctx.liquidity / 100) +
+    5 * stopQ;
+  return round1(score);
+}
+
+/** Stop-loss from the opposite side of the broken range + ATR buffer, take-profit from the risk/reward ratio. */
+export function buildMomentumSignal(
+  symbol: string,
+  dir: Dir,
+  mom: MomentumResult,
+  cf: ConfirmResult,
+  ctx: SignalContext,
+  S: Settings
+): SignalBuild {
+  const long = dir === "LONG";
+  const entry = cf.price;
+  const buffer = S.sl_atr_mult * mom.atr;
+  const sl = long ? Math.min(mom.swing ?? cf.low, cf.low) - buffer : Math.max(mom.swing ?? cf.high, cf.high) + buffer;
+  const risk = long ? entry - sl : sl - entry;
+  if (!(entry > 0) || !(risk > 0) || !Number.isFinite(risk)) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const riskAtr = risk / mom.atr;
+  if (riskAtr < MIN_RISK_ATR || (risk / entry) * 100 > S.max_sl_pct) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const tp = long ? entry + risk * S.min_rr : entry - risk * S.min_rr;
+  const score = scoreMomentum(dir, mom, cf, ctx, riskAtr, S);
+  if (score < S.min_score) return { sig: null, reason: "low_score", score };
+  const key = pullbackKey(symbol, dir, mom.start ?? 0);
+  return {
+    score,
+    sig: {
+      id: crypto.randomUUID(),
+      symbol,
+      direction: dir,
+      entry: round8(entry),
+      sl: round8(sl),
+      tp: round8(tp),
+      rr: S.min_rr,
+      score,
+      setup: "EMA_MOMENTUM",
+      atr_pct_15m: Math.round(mom.atrPct * 1000) / 1000,
+      bias_4h: ctx.bias4h.bias,
+      trend_1h: ctx.trend1h.bias,
+      pullback_key: key,
+      status: "OPEN",
+      created_ts: nowMs(),
+      closed_ts: null,
+      close_price: null,
+      pnl_pct: null,
+      auto_trade: false,
+      order_ids: {},
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Market Discovery (top 100 active coins) -> Priority Watchlist (best 30) -> 5M monitoring
 // ---------------------------------------------------------------------------
@@ -1243,7 +1409,7 @@ export interface WatchlistRow {
   spread_pct: number | null;
 }
 
-export type SetupCategory = "PULLBACK" | "NONE";
+export type SetupCategory = "PULLBACK" | "MOMENTUM" | "NONE";
 export type OpportunityState = "READY" | "APPROACHING" | "BUILDING" | "INVALID" | "COOLDOWN" | "SIGNALED";
 
 export interface DiscoveryCoin {
@@ -1938,7 +2104,7 @@ export function reloadPullbackStore(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Coin evaluation (single strategy: EMA Pullback)
+// Coin evaluation (EMA Pullback, with a MOMENTUM breakout fallback - see detectMomentum15m)
 // ---------------------------------------------------------------------------
 interface EvalCtx {
   funding: Map<string, number>;
@@ -1985,6 +2151,14 @@ function rankScore(coin: DiscoveryCoin, q4: number, q1: number, distAtr: number,
   const prox = pullbackOk ? 35 : 35 * Math.max(0, 1 - distAtr / 4);
   const liq = Math.min(25, coin.discovery_score * 0.25);
   return Math.round(Math.min(100, trend + prox + liq + (rsiOk ? 10 : 0)) * 10) / 10;
+}
+
+/** Ranking score 0..100 for a MOMENTUM candidate: trend quality 30 + freshness of the move 35 + liquidity 25 + 10. */
+function rankScoreMomentum(coin: DiscoveryCoin, q4: number, q1: number, mom: MomentumResult, onSide: boolean): number {
+  const trend = ((q4 + q1) / 2) * 30;
+  const fresh = 35 * Math.max(0, 1 - mom.distAtr / MOM_MAX_RUN_ATR);
+  const liq = Math.min(25, coin.discovery_score * 0.25);
+  return Math.round(Math.min(100, trend + fresh + liq + (onSide ? 10 : 0)) * 10) / 10;
 }
 
 /**
@@ -2056,27 +2230,42 @@ export async function evaluateCoin(
   if (c15.length < BARS_NEEDED["15m"] || hasGap(c15, _INTERVAL_MS["15m"])) return invalid("missing 15M candles", "data", 0.1);
   const pb = detectPullback15m(c15, dir, S);
   coin.price = c15[c15.length - 1].close;
-  coin.rsi_15m = Math.round(pb.rsi * 10) / 10;
-  coin.atr_pct_15m = Math.round(pb.atrPct * 1000) / 1000;
   if (pb.atrPct < S.min_atr_pct_15m || pb.atrPct > S.max_atr_pct_15m) {
+    coin.rsi_15m = Math.round(pb.rsi * 10) / 10;
+    coin.atr_pct_15m = Math.round(pb.atrPct * 1000) / 1000;
     return invalid(`15m volatility unsuitable (ATR ${pb.atrPct.toFixed(2)}%)`, "volatility", 0.25);
   }
   if (pb.reason === "structure_broken" || pb.reason === "trend_15m") {
+    coin.rsi_15m = Math.round(pb.rsi * 10) / 10;
+    coin.atr_pct_15m = Math.round(pb.atrPct * 1000) / 1000;
     return invalid(pb.reason === "trend_15m" ? "15m trend not aligned" : "pullback broke the structure", "structure", 0.3);
   }
 
-  coin.setup_type = "PULLBACK";
-  coin.entry_level = round8(pb.ema21);
-  coin.proximity_pct = Math.round(pb.proxPct * 1000) / 1000;
+  // No pullback has formed (price is running away from EMA21, which is exactly what
+  // happens in a fast one-directional move) -> try a momentum-breakout entry instead.
+  let mom: MomentumResult | null = null;
+  if (!pb.ok && pb.reason === "no_pullback") {
+    mom = detectMomentum15m(c15, dir, S);
+  }
+  const usingMomentum = Boolean(mom && mom.ok);
+  const momOnSide = usingMomentum ? (dir === "LONG" ? mom!.rsi > 50 : mom!.rsi < 50) : false;
+
+  coin.setup_type = usingMomentum ? "MOMENTUM" : "PULLBACK";
+  coin.rsi_15m = Math.round((usingMomentum ? mom!.rsi : pb.rsi) * 10) / 10;
+  coin.atr_pct_15m = Math.round((usingMomentum ? mom!.atrPct : pb.atrPct) * 1000) / 1000;
+  coin.entry_level = round8(usingMomentum ? mom!.level ?? mom!.ema21 : pb.ema21);
+  coin.proximity_pct = Math.round((usingMomentum ? mom!.proxPct : pb.proxPct) * 1000) / 1000;
   coin.sl_est = null;
   coin.tp_est = null;
-  const baseScore = rankScore(coin, b4.strength, t1.strength, pb.distAtr, pb.ok, pb.rsiOk);
-  coin.opportunity_score = baseScore;
+  coin.opportunity_score = usingMomentum
+    ? rankScoreMomentum(coin, b4.strength, t1.strength, mom!, momOnSide)
+    : rankScore(coin, b4.strength, t1.strength, pb.distAtr, pb.ok, pb.rsiOk);
 
-  if (!pb.ok || !pb.rsiOk) {
+  const ready = usingMomentum || (pb.ok && pb.rsiOk);
+  if (!ready) {
     count("pullback");
     coin.setup_state = "BUILDING";
-    coin.invalid_reason = !pb.ok ? "waiting for pullback to EMA21" : `RSI not reset (${pb.rsi.toFixed(1)})`;
+    coin.invalid_reason = !pb.ok ? "waiting for a pullback to EMA21 or a momentum breakout" : `RSI not reset (${pb.rsi.toFixed(1)})`;
     return done();
   }
   if (mode === "rank") {
@@ -2087,7 +2276,9 @@ export async function evaluateCoin(
   // 5M: entry confirmation on the last CLOSED candle
   const c5 = await closedCandles(sym, "5m", FETCH_LIMIT["5m"]);
   if (c5.length < BARS_NEEDED["5m"] || hasGap(c5, _INTERVAL_MS["5m"])) return invalid("missing 5M candles", "data", 0.1);
-  const cf = confirmEntry5m(c5, dir, S, { ema21: pb.ema21, atr: pb.atr });
+  const confRef = usingMomentum ? { ema21: mom!.level ?? mom!.ema21, atr: mom!.atr } : { ema21: pb.ema21, atr: pb.atr };
+  const maxChase = usingMomentum ? MOM_CHASE_ATR : CHASE_ATR;
+  const cf = confirmEntry5m(c5, dir, S, confRef, maxChase);
   coin.price = cf.price;
   coin.volume_ratio = Math.round(cf.volRatio * 100) / 100;
   coin.setup_state = "APPROACHING";
@@ -2097,15 +2288,17 @@ export async function evaluateCoin(
     return done(null, cf.barTs);
   }
 
-  const key = pullbackKey(sym, dir, pb.start ?? 0);
+  const key = pullbackKey(sym, dir, (usingMomentum ? mom!.start : pb.start) ?? 0);
   if (pullbackSeen(key)) {
     count("duplicate");
     coin.setup_state = "SIGNALED";
-    coin.invalid_reason = "this pullback already produced a signal";
+    coin.invalid_reason = "this setup already produced a signal";
     return done(null, cf.barTs);
   }
 
-  const built = buildPullbackSignal(sym, dir, pb, cf, { bias4h: b4, trend1h: t1, liquidity: coin.discovery_score }, S);
+  const built = usingMomentum
+    ? buildMomentumSignal(sym, dir, mom!, cf, { bias4h: b4, trend1h: t1, liquidity: coin.discovery_score }, S)
+    : buildPullbackSignal(sym, dir, pb, cf, { bias4h: b4, trend1h: t1, liquidity: coin.discovery_score }, S);
   if (!built.sig) {
     count(built.reason);
     coin.invalid_reason = built.reason === "low_score" ? `score ${built.score} < ${S.min_score}` : "stop-loss/risk not acceptable";
@@ -3209,42 +3402,149 @@ export async function reconcileOrdersLoop(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Users & API Views
 // ---------------------------------------------------------------------------
+export type UserStatus = "pending" | "approved" | "rejected" | "blocked";
+
 export interface UserRecord {
-  name: string;
-  status: "approved" | "pending" | "blocked";
+  name: string; // name the user typed when registering (required)
+  status: UserStatus;
   joined_ts: number;
+  username?: string; // Telegram @username (auto)
+  registered_ts?: number;
+  decided_ts?: number;
+  /** Admin switches. Missing = on, so users created before this feature keep working. */
+  alerts?: boolean; // receives Telegram signal alerts
+  web?: boolean; // may open the Mini App
 }
 
 export function getUsers(): Record<string, UserRecord> {
   return loadJson<Record<string, UserRecord>>(F_USERS, {});
 }
 
-export function upsertUser(chatId: string, name = ""): UserRecord {
+export function getUser(chatId: string): UserRecord | null {
+  return getUsers()[String(chatId)] || null;
+}
+
+export const NAME_MIN = 2;
+export const NAME_MAX = 40;
+
+/** Validate a display name typed by a new user. Returns the cleaned name or an error message. */
+export function cleanName(raw: unknown): { ok: true; name: string } | { ok: false; error: string } {
+  // eslint-disable-next-line no-control-regex
+  const s = String(raw ?? "").replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim();
+  if (s.length < NAME_MIN) return { ok: false, error: `Your name is required (at least ${NAME_MIN} characters).` };
+  if (s.length > NAME_MAX) return { ok: false, error: `Name is too long (max ${NAME_MAX} characters).` };
+  if (!/[\p{L}\p{N}]/u.test(s)) return { ok: false, error: "Please enter a real name using letters." };
+  if (s.startsWith("/")) return { ok: false, error: "Please type your name, not a command." };
+  return { ok: true, name: s };
+}
+
+export type RegisterResult =
+  | { ok: true; created: boolean; user: UserRecord }
+  | { ok: false; error: string; code: "name" | "exists" };
+
+/**
+ * Register a new user. Telegram id (and @username) come from Telegram itself; the name is typed
+ * by the user and is mandatory. A user that already has a record is never overwritten.
+ */
+export function registerUser(chatId: string, rawName: unknown, username = ""): RegisterResult {
   const id = String(chatId);
+  const existing = getUsers()[id];
+  if (existing) return { ok: false, error: "You are already registered.", code: "exists" };
+  const c = cleanName(rawName);
+  if (!c.ok) return { ok: false, error: c.error, code: "name" };
   const users = getUsers();
-  if (!users[id]) {
-    const status =
-      id === TELEGRAM_ADMIN_ID || !getSettings().require_approval ? "approved" : "pending";
-    users[id] = { name, status, joined_ts: nowMs() };
-    saveJson(F_USERS, users);
-  }
-  return users[id];
+  const auto = id === TELEGRAM_ADMIN_ID || !getSettings().require_approval;
+  const now = nowMs();
+  const rec: UserRecord = {
+    name: c.name,
+    status: auto ? "approved" : "pending",
+    joined_ts: now,
+    registered_ts: now,
+    username: String(username || "").replace(/^@/, "").slice(0, 64) || undefined,
+    alerts: true,
+    web: true,
+  };
+  if (auto) rec.decided_ts = now;
+  users[id] = rec;
+  saveJson(F_USERS, users);
+  return { ok: true, created: true, user: rec };
+}
+
+/** Back-compat helper kept for older callers: registers only when a valid name is given. */
+export function upsertUser(chatId: string, name = ""): UserRecord | null {
+  const ex = getUser(chatId);
+  if (ex) return ex;
+  const r = registerUser(chatId, name);
+  return r.ok ? r.user : null;
 }
 
 export function setUserStatus(chatId: string, status: string): boolean {
   const id = String(chatId);
-  if (status !== "approved" && status !== "pending" && status !== "blocked") return false;
+  if (status !== "approved" && status !== "pending" && status !== "rejected" && status !== "blocked") return false;
   const users = getUsers();
   if (!users[id]) return false;
   users[id].status = status;
+  users[id].decided_ts = nowMs();
+  if (status === "approved") {
+    if (users[id].alerts === undefined) users[id].alerts = true;
+    if (users[id].web === undefined) users[id].web = true;
+  }
   saveJson(F_USERS, users);
   return true;
 }
 
+export function setUserFlags(chatId: string, flags: { alerts?: boolean; web?: boolean }): UserRecord | null {
+  const id = String(chatId);
+  const users = getUsers();
+  if (!users[id]) return null;
+  if (typeof flags.alerts === "boolean") users[id].alerts = flags.alerts;
+  if (typeof flags.web === "boolean") users[id].web = flags.web;
+  saveJson(F_USERS, users);
+  return users[id];
+}
+
+/** "unregistered" = no record yet (the user must fill in the registration form). */
 export function userStatus(chatId: string): string {
   const id = String(chatId);
   if (TELEGRAM_ADMIN_ID && id === TELEGRAM_ADMIN_ID) return "approved";
-  return getUsers()[id]?.status || "unknown";
+  return getUsers()[id]?.status || "unregistered";
+}
+
+export type AccessReason = "ok" | "unregistered" | "pending" | "rejected" | "blocked" | "web_closed";
+
+/** Single source of truth for "may this person open the Mini App?". */
+export function webAccess(chatId: string): { allowed: boolean; reason: AccessReason } {
+  const id = String(chatId);
+  if (isAdmin(id)) return { allowed: true, reason: "ok" };
+  const u = getUsers()[id];
+  if (!u) return { allowed: false, reason: "unregistered" };
+  if (u.status !== "approved") return { allowed: false, reason: u.status };
+  if (u.web === false) return { allowed: false, reason: "web_closed" };
+  return { allowed: true, reason: "ok" };
+}
+
+/** Does this user receive Telegram signal alerts? */
+export function wantsAlerts(chatId: string): boolean {
+  const id = String(chatId);
+  if (isAdmin(id)) return true;
+  const u = getUsers()[id];
+  return Boolean(u && u.status === "approved" && u.alerts !== false);
+}
+
+export function userProfile(chatId: string) {
+  const id = String(chatId);
+  const adm = isAdmin(id);
+  const u = getUsers()[id];
+  return {
+    id,
+    name: u?.name || (adm ? "Admin" : ""),
+    username: u?.username || null,
+    role: adm ? "admin" : "user",
+    status: adm ? "approved" : u?.status || "unregistered",
+    joined_ts: u?.registered_ts || u?.joined_ts || null,
+    alerts: adm ? true : u?.alerts !== false,
+    web: adm ? true : u?.web !== false,
+  };
 }
 
 export function isAdmin(chatId: string): boolean {
@@ -3531,7 +3831,7 @@ export async function runFullDiagnostics(liveProbe = false) {
     name: "Scanner & Strategy Config",
     ok: cfgOk,
     detail: cfgOk
-      ? `${STRATEGY.label} · 4H→1H→15M→5M · score>=${S.min_score} · R:R>=${S.min_rr} · pool ${S.discovery_pool_size} → shortlist ${S.priority_watchlist_size}`
+      ? `${STRATEGY.label} + momentum breakout fallback · 4H→1H→15M→5M · score>=${S.min_score} · R:R>=${S.min_rr} · pool ${S.discovery_pool_size} → shortlist ${S.priority_watchlist_size}`
       : "Invalid strategy configuration (check min R:R, score and pool/shortlist sizes)",
   });
 

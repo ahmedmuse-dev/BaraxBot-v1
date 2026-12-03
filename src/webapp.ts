@@ -4,6 +4,7 @@ import path from "node:path";
 import express, { type Request, type Response } from "express";
 import * as APP from "./engine.js";
 import * as MU from "./multiuser.js";
+import * as TG from "./telegram.js";
 
 const DEV_BYPASS_CHAT_ID = (process.env.BARAX_DEV_CHAT_ID || "").trim() || null;
 const INDEX_HTML_PATH = path.join(process.cwd(), "public", "index.html");
@@ -40,35 +41,56 @@ export function validateInitData(initData: string, maxAgeS = 86400) {
   return {
     chat_id: String(user.id ?? ""),
     name: String(user.first_name ?? ""),
+    username: String(user.username ?? ""),
   };
 }
 
-function authenticate(req: Request): { chatId: string | null; isAdmin: boolean; approved: boolean } {
+interface Auth {
+  chatId: string | null;
+  isAdmin: boolean;
+  approved: boolean; // may use the Mini App right now
+  reason: APP.AccessReason | "no_auth";
+  username: string;
+  tgName: string;
+}
+
+function authenticate(req: Request): Auth {
   const headerInit = req.header("X-Init-Data") || "";
   const queryInit = typeof req.query.init_data === "string" ? req.query.init_data : "";
   const initData = headerInit || queryInit;
 
   let identity = initData ? validateInitData(initData) : null;
   if (!identity && DEV_BYPASS_CHAT_ID) {
-    identity = { chat_id: DEV_BYPASS_CHAT_ID, name: "dev" };
+    identity = { chat_id: DEV_BYPASS_CHAT_ID, name: "dev", username: "" };
   }
   if (!identity && !APP.TELEGRAM_BOT_TOKEN) {
     return {
       chatId: APP.TELEGRAM_ADMIN_ID || "local-preview",
       isAdmin: true,
       approved: true,
+      reason: "ok",
+      username: "",
+      tgName: "",
     };
   }
-  if (!identity) {
-    return { chatId: null, isAdmin: false, approved: false };
+  if (!identity || !identity.chat_id) {
+    return { chatId: null, isAdmin: false, approved: false, reason: "no_auth", username: "", tgName: "" };
   }
+  // The Telegram id comes from the signed initData: it is never taken from the client body.
   const chatId = identity.chat_id;
-  APP.upsertUser(chatId, identity.name);
-  const status = APP.userStatus(chatId);
-  if (status !== "approved") {
-    return { chatId, isAdmin: false, approved: false };
-  }
-  return { chatId, isAdmin: APP.isAdmin(chatId), approved: true };
+  const acc = APP.webAccess(chatId);
+  return {
+    chatId,
+    isAdmin: APP.isAdmin(chatId),
+    approved: acc.allowed,
+    reason: acc.reason,
+    username: identity.username,
+    tgName: identity.name,
+  };
+}
+
+function pendingCount(): number {
+  return Object.values(APP.getUsers()).filter((u) => u.status === "pending").length;
 }
 
 export function createApp() {
@@ -86,15 +108,39 @@ export function createApp() {
   });
 
   app.get("/api/status", (req: Request, res: Response) => {
-    const { chatId, isAdmin, approved } = authenticate(req);
+    const a = authenticate(req);
+    if (!a.chatId) return res.json({ authenticated: false, approved: false, access: "no_auth", is_admin: false });
+    if (!a.approved) {
+      // Nothing about the bot is revealed to people who are not (or no longer) allowed in.
+      return res.json({
+        authenticated: true,
+        approved: false,
+        is_admin: false,
+        access: a.reason,
+        profile: APP.userProfile(a.chatId),
+        tg: { id: a.chatId, first_name: a.tgName, username: a.username },
+      });
+    }
     const st = APP.getStatus();
-    const view = chatId && approved && !isAdmin ? MU.userStatusView(chatId, st) : st;
-    res.json({
+    const view = !a.isAdmin ? MU.userStatusView(a.chatId, st) : st;
+    return res.json({
       ...view,
-      is_admin: isAdmin,
-      authenticated: chatId !== null,
-      approved,
+      is_admin: a.isAdmin,
+      authenticated: true,
+      approved: true,
+      access: "ok",
+      profile: APP.userProfile(a.chatId),
+      ...(a.isAdmin ? { pending_users: pendingCount() } : {}),
     });
+  });
+
+  app.post("/api/register", (req: Request, res: Response) => {
+    const a = authenticate(req);
+    if (!a.chatId || a.reason === "no_auth") return res.status(401).json({ ok: false, error: "Open this page from Telegram." });
+    if (a.reason !== "unregistered") return res.status(409).json({ ok: false, error: "You are already registered.", access: a.reason });
+    const r = TG.submitRegistration(a.chatId, req.body?.name, a.username);
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+    return res.json({ ok: true, access: APP.webAccess(a.chatId).reason, status: r.user.status });
   });
 
   app.get("/api/signals", async (req: Request, res: Response) => {
@@ -232,6 +278,16 @@ export function createApp() {
 
     const pushState = async (reason = "tick") => {
       if (closed || pushing) return;
+      // Access can be withdrawn while the stream is open (block / web access closed).
+      if (!APP.webAccess(chatId).allowed) {
+        sendEvent("revoked", { access: APP.webAccess(chatId).reason });
+        closed = true;
+        clearInterval(tickTimer);
+        clearInterval(pingTimer);
+        APP.EVENTS.off("update", onEngineUpdate);
+        try { res.end(); } catch { /* already closed */ }
+        return;
+      }
       pushing = true;
       try {
         const [signals, watchlist, btc] = await Promise.all([
@@ -245,6 +301,9 @@ export function createApp() {
           is_admin: isAdmin,
           authenticated: true,
           approved: true,
+          access: "ok",
+          profile: APP.userProfile(chatId),
+          ...(isAdmin ? { pending_users: pendingCount() } : {}),
         };
         const stats = APP.getStats();
         sendEvent("state", {
@@ -307,8 +366,12 @@ export function createApp() {
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
     const target = String(req.params.id || "");
     const status = String(req.body?.status || "");
-    const ok = APP.setUserStatus(target, status);
-    return res.json({ ok });
+    if (APP.isAdmin(target)) return res.status(400).json({ ok: false, error: "The admin cannot be changed." });
+    if (status !== "approved" && status !== "rejected" && status !== "blocked") {
+      return res.status(400).json({ ok: false, error: "invalid status" });
+    }
+    const rec = TG.decideUser(target, status);
+    return res.json({ ok: Boolean(rec), user: rec });
   });
 
   app.post("/api/users/:id/allow", (req: Request, res: Response) => {
@@ -316,6 +379,16 @@ export function createApp() {
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
     const ok = MU.adminSetAllow(String(req.params.id || ""), Boolean(req.body?.allow));
     return res.json({ ok });
+  });
+
+  app.post("/api/users/:id/flags", (req: Request, res: Response) => {
+    const { isAdmin } = authenticate(req);
+    if (!isAdmin) return res.status(403).json({ error: "forbidden" });
+    const flags: { alerts?: boolean; web?: boolean } = {};
+    if (typeof req.body?.alerts === "boolean") flags.alerts = req.body.alerts;
+    if (typeof req.body?.web === "boolean") flags.web = req.body.web;
+    if (!Object.keys(flags).length) return res.status(400).json({ ok: false, error: "nothing to change" });
+    return res.json({ ok: MU.adminSetFlags(String(req.params.id || ""), flags) });
   });
 
   app.get("/api/me", (req: Request, res: Response) => {

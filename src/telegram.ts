@@ -1,4 +1,5 @@
 import * as APP from "./engine.js";
+import * as MU from "./multiuser.js";
 
 const log = APP.log;
 
@@ -67,13 +68,10 @@ export async function send(
 }
 
 export function broadcast(text: string): void {
-  const users = APP.getUsers();
-  const targets = new Set<string>(Object.keys(users));
+  const targets = new Set<string>(Object.keys(APP.getUsers()));
   if (APP.TELEGRAM_ADMIN_ID) targets.add(APP.TELEGRAM_ADMIN_ID);
   for (const chatId of targets) {
-    if (chatId === APP.TELEGRAM_ADMIN_ID || users[chatId]?.status === "approved") {
-      void send(chatId, text);
-    }
+    if (APP.wantsAlerts(chatId)) void send(chatId, text);
   }
 }
 
@@ -81,41 +79,127 @@ function _answerCallback(callbackId: string, text = ""): void {
   void _api("answerCallbackQuery", { callback_query_id: callbackId, text });
 }
 
-function _handleStart(chatId: string, name: string): void {
-  const user = APP.upsertUser(chatId, name);
-  const status = user.status;
-  const safeName = APP.escHtml(name || "trader");
+// ---------------------------------------------------------------------------
+// Registration & approval
+// ---------------------------------------------------------------------------
+/** Chats that were asked for their name and now owe us a reply. */
+const AWAITING_NAME = new Set<string>();
+
+function _openKeyboard(label = "🚀 Open Bot"): Record<string, unknown> | undefined {
+  if (!APP.WEBAPP_URL) return undefined;
+  return { inline_keyboard: [[{ text: label, web_app: { url: APP.WEBAPP_URL } }]] };
+}
+
+function _stamp(ts = APP.nowMs()): string {
+  return new Date(ts).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+}
+
+function _askName(chatId: string, retryHint = ""): void {
+  AWAITING_NAME.add(chatId);
+  void send(
+    chatId,
+    (retryHint ? `⚠️ ${APP.escHtml(retryHint)}\n\n` : "") +
+      "👋 <b>Welcome to BaraxBot</b>\n\n" +
+      "📝 <b>Registration</b>\n" +
+      `🆔 Telegram ID: <code>${APP.escHtml(chatId)}</code> <i>(automatic)</i>\n\n` +
+      "✍️ Please type <b>your name</b> and send it. The admin reviews every request.",
+    _openKeyboard("📝 Register in the app")
+  );
+}
+
+function _adminCard(chatId: string, u: APP.UserRecord, headline: string): string {
+  return (
+    `${headline}\n\n` +
+    `👤 <b>Name:</b> ${APP.escHtml(u.name)}\n` +
+    `🆔 <b>Telegram ID:</b> <code>${APP.escHtml(chatId)}</code>\n` +
+    (u.username ? `🔗 <b>Username:</b> @${APP.escHtml(u.username)}\n` : "") +
+    `🕒 <b>Requested:</b> ${_stamp(u.registered_ts || u.joined_ts)}`
+  );
+}
+
+/** Used by both the chat flow and the Mini App form. */
+export function submitRegistration(chatId: string, rawName: unknown, username = ""): APP.RegisterResult {
+  const r = APP.registerUser(chatId, rawName, username);
+  if (!r.ok) return r;
+  AWAITING_NAME.delete(chatId);
+  const u = r.user;
+  const safe = APP.escHtml(u.name);
+  if (u.status === "approved") {
+    void send(chatId, `✅ <b>You're in, ${safe}!</b>\nTap the button below to open your dashboard.`, _openKeyboard());
+  } else {
+    void send(
+      chatId,
+      `✅ <b>Request sent, ${safe}.</b>\n\n⏳ Waiting for admin approval. You'll get a message here as soon as the admin decides.`
+    );
+  }
+  if (APP.TELEGRAM_ADMIN_ID && chatId !== APP.TELEGRAM_ADMIN_ID) {
+    if (u.status === "pending") {
+      void send(APP.TELEGRAM_ADMIN_ID, _adminCard(chatId, u, "🔔 <b>New access request</b>"), {
+        inline_keyboard: [
+          [
+            { text: "✅ Approve", callback_data: `appr:${chatId}` },
+            { text: "❌ Reject", callback_data: `rej:${chatId}` },
+          ],
+          ...(APP.WEBAPP_URL ? [[{ text: "👥 Open Users", web_app: { url: APP.WEBAPP_URL } }]] : []),
+        ],
+      });
+    } else {
+      void send(APP.TELEGRAM_ADMIN_ID, _adminCard(chatId, u, "🆕 <b>New user joined</b> (auto-approved)"), {
+        inline_keyboard: [[{ text: "🚫 Block", callback_data: `blk:${chatId}` }]],
+      });
+    }
+  }
+  return r;
+}
+
+/** Change a user's access, tell the user, and switch off anything that must not keep running. */
+export function decideUser(target: string, status: "approved" | "rejected" | "blocked"): APP.UserRecord | null {
+  const before = APP.getUser(target);
+  if (!before) return null;
+  if (!APP.setUserStatus(target, status)) return null;
+  if (status !== "approved") MU.onAccessRevoked(target);
+  const name = APP.escHtml(before.name);
   if (status === "approved") {
     void send(
-      chatId,
-      `👋 Welcome back, ${safeName}!\n\n` +
-        `BaraxBot scans Binance USDⓈ-M Futures for clean scalping setups ` +
-        `and sends you a message the moment one opens or closes.\n\n` +
-        `Tap Open Bot below to open your dashboard.`
+      target,
+      `✅ <b>You've been approved, ${name}!</b>\n\nWelcome to BaraxBot. Tap the button below to open your dashboard.`,
+      _openKeyboard()
     );
-  } else if (status === "pending") {
+  } else if (status === "rejected") {
+    void send(target, "❌ <b>Your request was declined</b> by the admin.\nIf you think this is a mistake, contact the admin directly.");
+  } else {
+    void send(target, "🚫 <b>Your access has been blocked</b> by the admin.");
+  }
+  return APP.getUser(target);
+}
+
+function _handleStart(chatId: string, username: string): void {
+  const status = APP.userStatus(chatId);
+  if (APP.isAdmin(chatId)) {
+    void send(chatId, "👑 <b>Welcome back, admin.</b>\nOpen the app to manage users, settings and signals.", _openKeyboard());
+    return;
+  }
+  const u = APP.getUser(chatId);
+  const safeName = APP.escHtml(u?.name || "trader");
+  if (status === "unregistered") {
+    _askName(chatId);
+  } else if (status === "approved") {
+    const w = APP.webAccess(chatId);
     void send(
       chatId,
-      "⏳ Thanks for starting BaraxBot! Your access is pending admin approval. " +
-        "You'll get a message here the moment you're approved."
+      `👋 <b>Welcome back, ${safeName}!</b>\n\n` +
+        `BaraxBot scans Binance USDⓈ-M Futures for clean EMA pullback setups and sends you a message the moment one opens or closes.\n\n` +
+        (w.allowed ? "Tap Open Bot below to open your dashboard." : "ℹ️ Web app access is closed for your account. You keep receiving alerts here."),
+      w.allowed ? _openKeyboard() : undefined
     );
-    if (APP.TELEGRAM_ADMIN_ID) {
-      void send(
-        APP.TELEGRAM_ADMIN_ID,
-        `🔔 New user awaiting approval: ${APP.escHtml(name || chatId)} (${APP.escHtml(chatId)})`,
-        {
-          inline_keyboard: [
-            [
-              { text: "✅ Approve", callback_data: `appr:${chatId}` },
-              { text: "🚫 Block", callback_data: `blk:${chatId}` },
-            ],
-          ],
-        }
-      );
-    }
+  } else if (status === "pending") {
+    void send(chatId, `⏳ <b>Thanks, ${safeName}.</b> Your request is waiting for admin approval. You'll get a message here as soon as it's decided.`);
+  } else if (status === "rejected") {
+    void send(chatId, "❌ Your request was declined by the admin. Contact the admin if you think this is a mistake.");
   } else {
     void send(chatId, "🚫 Your access has been blocked by the admin.");
   }
+  void username;
 }
 
 function _handleCallback(cb: any): void {
@@ -126,40 +210,88 @@ function _handleCallback(cb: any): void {
     _answerCallback(callbackId, "Admins only.");
     return;
   }
-  if (!data.includes(":")) {
+  const idx = data.indexOf(":");
+  if (idx < 0) {
     _answerCallback(callbackId);
     return;
   }
-  const idx = data.indexOf(":");
   const action = data.slice(0, idx);
   const target = data.slice(idx + 1);
-  if (action === "appr") {
-    APP.setUserStatus(target, "approved");
-    _answerCallback(callbackId, "Approved.");
-    void send(target, "✅ You've been approved! Tap Open Bot below to open your dashboard.");
-  } else if (action === "blk") {
-    APP.setUserStatus(target, "blocked");
-    _answerCallback(callbackId, "Blocked.");
-    void send(target, "🚫 Your access has been blocked by the admin.");
-  } else {
+  const rec = APP.getUser(target);
+  const chat = cb.message?.chat?.id;
+  const mid = cb.message?.message_id;
+  const edit = (headline: string, keyboard?: Record<string, unknown>) => {
+    if (!rec || chat === undefined || mid === undefined) return;
+    void _api("editMessageText", {
+      chat_id: chat,
+      message_id: mid,
+      text: _adminCard(target, rec, headline),
+      parse_mode: "HTML",
+      reply_markup: keyboard || { inline_keyboard: [] },
+    });
+  };
+  if (!rec) {
+    _answerCallback(callbackId, "User not found.");
+    return;
+  }
+  const map: Record<string, "approved" | "rejected" | "blocked"> = { appr: "approved", rej: "rejected", blk: "blocked" };
+  const next = map[action];
+  if (!next) {
     _answerCallback(callbackId);
+    return;
+  }
+  if (rec.status === next) {
+    _answerCallback(callbackId, `Already ${next}.`);
+    return;
+  }
+  if (next === "rejected" && rec.status === "approved") {
+    _answerCallback(callbackId, "User is already approved. Use Block.");
+    return;
+  }
+  const done = decideUser(target, next);
+  if (!done) {
+    _answerCallback(callbackId, "Failed.");
+    return;
+  }
+  if (next === "approved") {
+    _answerCallback(callbackId, "Approved ✓");
+    edit("✅ <b>Approved</b>", { inline_keyboard: [[{ text: "🚫 Block", callback_data: `blk:${target}` }]] });
+  } else if (next === "rejected") {
+    _answerCallback(callbackId, "Rejected.");
+    edit("❌ <b>Rejected</b>", { inline_keyboard: [[{ text: "✅ Approve instead", callback_data: `appr:${target}` }]] });
+  } else {
+    _answerCallback(callbackId, "Blocked.");
+    edit("🚫 <b>Blocked</b>", { inline_keyboard: [[{ text: "✅ Unblock", callback_data: `appr:${target}` }]] });
   }
 }
 
 function _handleMessage(msg: any): void {
+  if (msg.chat?.type && msg.chat.type !== "private") return;
   const chatId = String(msg.chat?.id || "");
+  if (!chatId) return;
   const text = String(msg.text || "").trim();
-  const name = String(msg.chat?.first_name || msg.chat?.username || "");
+  const username = String(msg.from?.username || msg.chat?.username || "");
   if (text.startsWith("/start")) {
-    _handleStart(chatId, name);
+    _handleStart(chatId, username);
     return;
   }
   const status = APP.userStatus(chatId);
-  if (status !== "approved") {
-    _handleStart(chatId, name);
+  if (status === "unregistered") {
+    // First plain message after /start is the name. Anything else restarts the prompt.
+    if (AWAITING_NAME.has(chatId) && text && !text.startsWith("/")) {
+      const r = submitRegistration(chatId, text, username);
+      if (!r.ok) _askName(chatId, r.error);
+    } else {
+      _askName(chatId);
+    }
     return;
   }
-  void send(chatId, "Tap Open Bot below for settings, stats and live signals.");
+  if (status !== "approved") {
+    _handleStart(chatId, username);
+    return;
+  }
+  const w = APP.webAccess(chatId);
+  void send(chatId, w.allowed ? "Tap Open Bot below for settings, stats and live signals." : "ℹ️ Web app access is closed for your account. Alerts keep arriving here.", w.allowed ? _openKeyboard() : undefined);
 }
 
 export async function pollLoop(): Promise<void> {
