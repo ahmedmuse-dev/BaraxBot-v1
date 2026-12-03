@@ -226,7 +226,6 @@
 
 
   /* users v2 */
-  .filters .f{padding:7px 10px;font-size:12px;}
   .u-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px;}
   .u-sum div{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center;min-width:0;}
   .u-sum b{display:block;font-size:clamp(15px,4.6vw,19px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -276,76 +275,6 @@
   .tab.active svg{color:var(--cyan);}
   #toast{position:fixed;left:16px;right:16px;bottom:150px;z-index:60;background:var(--card2);border:1px solid var(--line2);border-radius:14px;
          padding:12px 14px;text-align:center;font-weight:600;display:none;box-shadow:0 12px 30px rgba(0,0,0,.5);}
-
-  /* ---- gate / registration ---- */
-  .gate{text-align:center;padding:22px 18px 20px;}
-  .gate .ring{width:74px;height:74px;margin:2px auto 14px;border-radius:50%;display:grid;place-items:center;color:var(--on-lime);
-    background:linear-gradient(135deg,var(--lime),var(--lime-end));box-shadow:0 10px 34px rgba(182,242,60,.28);}
-  .gate .ring svg{width:32px;height:32px;stroke-width:2.2;}
-  .gate .ring.amber{background:linear-gradient(135deg,#ffb544,#ff8a1f);box-shadow:0 10px 34px rgba(255,181,68,.25);color:#1a1000;}
-  .gate .ring.red{background:linear-gradient(135deg,#ff5d73,#b32a40);box-shadow:0 10px 34px rgba(255,93,115,.22);color:#fff;}
-  .gate h2{margin:0 0 6px;font-size:20px;font-weight:800;letter-spacing:-.01em;}
-  .gate p{margin:0 auto 16px;max-width:300px;color:var(--sub);font-size:13.5px;line-height:1.5;}
-  .gate .fld{text-align:left;margin-top:12px;}
-  .gate .fld label{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 2px 6px;}
-  .gate .fld label em{font-style:normal;color:var(--lime);letter-spacing:0;text-transform:none;font-size:11px;}
-  .gate input{width:100%;padding:13px 14px;border-radius:14px;border:1px solid var(--line2);background:rgba(5,8,6,.55);color:var(--txt);font-size:15.5px;font-weight:600;outline:none;}
-  .gate input:focus{border-color:var(--lime);box-shadow:0 0 0 3px rgba(182,242,60,.16);}
-  .gate input[readonly]{color:var(--sub);background:rgba(17,26,18,.6);border-style:dashed;font-variant-numeric:tabular-nums;}
-  .gate input.bad{border-color:var(--red);box-shadow:0 0 0 3px rgba(255,93,115,.14);}
-  .gate .ferr{min-height:18px;margin:6px 2px 0;text-align:left;color:var(--red);font-size:12px;font-weight:600;}
-  .gate .go{width:100%;margin-top:8px;padding:14px;border:0;border-radius:14px;font-size:15px;font-weight:800;cursor:pointer;color:var(--on-lime);
-    background:linear-gradient(135deg,var(--lime),var(--lime-end));box-shadow:0 8px 24px rgba(182,242,60,.22);}
-  .gate .go:disabled{opacity:.55;}
-  .gate .fine{margin:12px 0 0;font-size:11.5px;color:var(--dim);}
-  .gsum{text-align:left;border:1px solid var(--line);border-radius:14px;background:rgba(5,8,6,.4);margin:0 0 14px;}
-  .gsum div{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 13px;border-bottom:1px solid rgba(46,70,39,.4);font-size:13px;}
-  .gsum div:last-child{border-bottom:0;} .gsum span{color:var(--dim);font-weight:700;font-size:11.5px;letter-spacing:.05em;text-transform:uppercase;}
-  .gsum b{font-weight:700;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .steps{display:flex;align-items:flex-start;justify-content:space-between;margin:2px 4px 6px;position:relative;}
-  .steps::before{content:"";position:absolute;left:12%;right:12%;top:13px;height:2px;background:var(--line2);}
-  .steps div{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:700;color:var(--dim);}
-  .steps i{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--card2);border:2px solid var(--line2);font-style:normal;font-size:12px;}
-  .steps .done{color:var(--lime);} .steps .done i{background:var(--lime);border-color:var(--lime);color:var(--on-lime);}
-  .steps .now{color:var(--amber);} .steps .now i{border-color:var(--amber);color:var(--amber);animation:pulse 1.6s infinite;}
-  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,181,68,.45);}50%{box-shadow:0 0 0 7px rgba(255,181,68,0);}}
-  /* ---- profile card ---- */
-  .prof{position:relative;overflow:hidden;border:1px solid var(--line2);border-radius:20px;padding:16px;margin-bottom:14px;
-    background:radial-gradient(120% 90% at 0% 0%,rgba(182,242,60,.16),transparent 55%),linear-gradient(180deg,var(--card2),var(--card));}
-  .prof-top{display:flex;align-items:center;gap:13px;}
-  .prof .av{width:56px;height:56px;font-size:23px;flex:none;box-shadow:0 6px 20px rgba(182,242,60,.25);}
-  .prof-id{min-width:0;flex:1;} .prof-id b{display:block;font-size:18px;font-weight:800;line-height:1.15;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .prof-id small{display:block;margin-top:3px;color:var(--sub);font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .prof-id .cp{cursor:pointer;color:var(--lime2);font-variant-numeric:tabular-nums;}
-  .prof-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:13px;}
-  .prof-tags .pill{padding:4px 10px;font-size:11px;}
-  .prof .u-stats{margin-top:12px;}
-  .prof-since{margin-top:11px;font-size:11.5px;color:var(--dim);font-weight:600;}
-  /* ---- home overview ---- */
-  .ov{border:1px solid var(--line2);border-radius:20px;padding:15px;margin-bottom:14px;
-    background:radial-gradient(110% 90% at 100% 0%,rgba(182,242,60,.12),transparent 55%),linear-gradient(180deg,var(--card2),var(--card));}
-  .ov-h{display:flex;align-items:center;gap:10px;} .ov-h b{font-size:15.5px;font-weight:800;display:block;} .ov-h small{display:block;color:var(--sub);font-size:11.5px;margin-top:1px;font-weight:600;}
-  .ov-h .ic{flex:none;}
-  .ov-g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:13px;}
-  .ov-g>div{background:rgba(5,8,6,.45);border:1px solid var(--line);border-radius:13px;padding:10px 12px;min-width:0;}
-  .ov-g b{display:block;font-size:19px;font-weight:800;font-variant-numeric:tabular-nums;} .ov-g span{display:block;margin-top:2px;font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);}
-  .ov-bar{height:6px;border-radius:9px;background:rgba(157,176,143,.16);margin-top:7px;overflow:hidden;} .ov-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--lime2),var(--lime));border-radius:9px;}
-  .top-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(46,70,39,.4);} .top-row:last-child{border-bottom:0;padding-bottom:0;}
-  .top-row .sy{font-weight:800;font-size:14.5px;min-width:54px;} .top-row .mid{flex:1;min-width:0;color:var(--dim);font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .top-row .sc{font-weight:800;font-variant-numeric:tabular-nums;color:var(--lime);}
-  /* ---- admin user controls ---- */
-  .u-ctl{margin-top:8px;border:1px solid rgba(46,70,39,.5);border-radius:12px;overflow:hidden;background:rgba(5,8,6,.35);}
-  .u-ctl .crow{display:flex;align-items:center;gap:10px;padding:8px 11px;border-bottom:1px solid rgba(46,70,39,.4);}
-  .u-ctl .crow:last-child{border-bottom:0;}
-  .u-ctl .crow label{flex:1;min-width:0;font-size:12.5px;font-weight:700;} .u-ctl .crow label small{display:block;color:var(--dim);font-size:10.5px;font-weight:600;margin-top:1px;}
-  .u-ctl .toggle{width:42px;height:24px;flex:none;} .u-ctl .toggle i{width:18px;height:18px;} .u-ctl .toggle.on i{left:21px;background:#050806;}
-  .u-act{display:flex;gap:8px;margin-top:8px;} .u-act button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 10px;border-radius:11px;font-size:12.5px;font-weight:800;cursor:pointer;border:1px solid var(--line);background:rgba(5,8,6,.4);color:var(--sub);}
-  .u-act button.ok{color:var(--on-lime);border-color:transparent;background:linear-gradient(135deg,var(--lime),var(--lime-end));}
-  .u-act button.no{color:var(--red);border-color:rgba(255,93,115,.4);background:rgba(255,93,115,.08);}
-  .u-act button:active{transform:scale(.98);}
-  .ucard.rejected::before{background:var(--dim);} .ucard.rejected .av{background:linear-gradient(135deg,#6a7d5f,#3b4a34);}
-  .ucard .u-more{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11.5px;font-weight:700;color:var(--lime2);cursor:pointer;}
-  .tab{position:relative;} .tab .bdg{position:absolute;top:2px;left:calc(50% + 6px);min-width:17px;height:17px;padding:0 5px;border-radius:9px;background:var(--red);color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center;}
 </style>
 </head>
 <body>
@@ -375,9 +304,6 @@
     <symbol id="i-dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
     <symbol id="i-bolt2" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></symbol>
-    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
-    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
-    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></symbol>
   </defs>
 </svg>
 
@@ -523,13 +449,11 @@ async function loadAll() {
     if (status && status.approved === false) {
       STATE.status = status;
       STATE.isAdmin = false;
-      STATE.gate = status.access || 'pending';
-      disconnectStream();
+      const blocked = status.status === 'blocked';
+      $('#main').innerHTML = `<div class="card"><div class="empty">${ic('shield')}${blocked ? 'Your access was blocked.' : 'Waiting for admin approval.'}<br><small>${blocked ? 'Contact the admin.' : 'You will get access as soon as the admin approves you.'}</small></div></div>`;
       renderHeader();
-      render();
       return;
     }
-    STATE.gate = null;
     const [sigR, wlR, stR, btcR, meR] = await Promise.allSettled([
       api('/api/signals'), api('/api/watchlist'), api('/api/stats'), api('/api/btc'),
       status && status.is_admin ? Promise.resolve(null) : api('/api/me')
@@ -569,11 +493,6 @@ function connectStream() {
         applySnapshot(data);
       } catch {}
     });
-    es.addEventListener('revoked', () => {
-      try { es.close(); } catch {}
-      LIVE.es = null; LIVE.connected = false; STATE.me = null; STATE.users = null;
-      loadAll();
-    });
     es.onopen = () => { LIVE.connected = true; renderHeader(); };
     es.onerror = () => {
       LIVE.connected = false;
@@ -607,7 +526,7 @@ function scanCountdownText(s) {
 
 function updateCountdown() {
   const s = STATE.status;
-  if (!s || s.approved === false) return;
+  if (!s) return;
   const cd = scanCountdownText(s);
   const poolTxt = s.discovery_count ? ` · ${s.watchlist_count}/${s.discovery_count} priority` : ` · ${s.watchlist_count} coins`;
   $('#subtitle').textContent = s.open_count + '/' + s.max_active_signals + ' active signals' + poolTxt + (cd ? ' · ' + cd : '');
@@ -616,16 +535,6 @@ function updateCountdown() {
 function renderHeader() {
   const s = STATE.status;
   if (!s) return;
-  if (s.approved === false) { $('#subtitle').textContent = 'Binance Futures scalping scanner'; $('#chips').innerHTML = ''; LIVE.lastChips = ''; return; }
-  const pend = Number(s.pending_users || 0);
-  const ut = document.querySelector('.tab[data-view="users"]');
-  if (ut) {
-    let b = ut.querySelector('.bdg');
-    if (pend > 0) { if (!b) { b = document.createElement('span'); b.className = 'bdg'; ut.appendChild(b); } b.textContent = pend; }
-    else if (b) b.remove();
-    if (pend > (renderHeader._p || 0) && renderHeader._p !== undefined) { STATE.users = null; toast('New access request', 3000); if (VIEW === 'users') render(); }
-    renderHeader._p = pend;
-  }
   updateCountdown();
   const chipsHtml =
     `<span class="chip ${s.scanning?'green':'amber'}"><span class="dot"></span>${s.scanning?(LIVE.connected?'Live':'Scanning'):'Paused'}</span>` +
@@ -646,9 +555,6 @@ function errorBannerHtml() {
 
 function render() {
   const m = $('#main');
-  const gated = !!(STATE.gate && STATE.status && STATE.status.approved === false);
-  $('#nav').style.display = gated ? 'none' : '';
-  if (gated) { $('#savebar').style.display = 'none'; renderGate(m); return; }
   if (VIEW === 'users' && !STATE.isAdmin) VIEW = 'home';
   $('#savebar').style.display = 'none';
   if (STATE.status && STATE.status.authenticated === false) {
@@ -689,126 +595,50 @@ function btcCard() {
   </div>`;
 }
 
-/* ---------- gate (registration / pending / blocked) ---------- */
-let GATE_T = null;
-function renderGate(m) {
-  clearTimeout(GATE_T);
-  const s = STATE.status || {}, p = s.profile || {}, id = (s.tg && s.tg.id) || p.id || '';
-  const acc = STATE.gate;
-  const sum = rows => `<div class="gsum">${rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>`;
-  const again = `<button class="go" style="background:rgba(182,242,60,.12);color:var(--lime);box-shadow:none;border:1px solid var(--line2)" onclick="loadAll()">Check again</button>`;
-  if (acc === 'unregistered') {
-    m.innerHTML = `<div class="card gate"><div class="ring">${ic('users')}</div>
-      <h2>Registered From</h2><p>Create your BaraxBot account. The admin reviews every request.</p>
-      <div class="fld"><label>Telegram ID <em>automatic</em></label><input id="regId" value="${esc(id)}" readonly></div>
-      <div class="fld"><label>Your name <em>required</em></label><input id="regName" maxlength="40" autocomplete="name" autocapitalize="words" placeholder="Enter your name"></div>
-      <div class="ferr" id="regErr"></div>
-      <button class="go" id="regGo">Request access</button>
-      <div class="fine">You'll get a Telegram message as soon as the admin decides.</div></div>`;
-    const inp = $('#regName'), err = $('#regErr'), go = $('#regGo');
-    const fail = t => { err.textContent = t; inp.classList.add('bad'); inp.focus(); };
-    inp.addEventListener('input', () => { err.textContent = ''; inp.classList.remove('bad'); });
-    inp.addEventListener('keydown', e => { if (e.key === 'Enter') go.click(); });
-    go.addEventListener('click', async () => {
-      const name = inp.value.replace(/\s+/g, ' ').trim();
-      if (name.length < 2) return fail('Your name is required (at least 2 characters).');
-      go.disabled = true; go.textContent = 'Sending…';
-      try {
-        await api('/api/register', {method: 'POST', body: JSON.stringify({name})});
-        toast('Request sent ✓');
-        await loadAll();
-      } catch (e) {
-        go.disabled = false; go.textContent = 'Request access';
-        fail(e && e.message ? e.message : 'Could not send. Try again.');
-      }
-    });
-    return;
-  }
-  if (acc === 'pending') {
-    m.innerHTML = `<div class="card gate"><div class="ring amber">${ic('clock')}</div>
-      <h2>Request sent</h2><p>The admin is reviewing your request. This page opens automatically once you're approved.</p>
-      <div class="steps"><div class="done"><i>✓</i>Submitted</div><div class="now"><i>2</i>Admin review</div><div><i>3</i>Access</div></div><div style="height:14px"></div>
-      ${sum([['Name', esc(p.name || '—')], ['Telegram ID', esc(id)], ['Status', '<span class="pill warn">Pending</span>']])}${again}</div>`;
-    GATE_T = setTimeout(loadAll, 6000);
-    return;
-  }
-  const cfg = {
-    rejected: ['red', 'x', 'Request declined', 'The admin declined your request. If you think this is a mistake, contact the admin directly.'],
-    blocked: ['red', 'shield', 'Access blocked', 'Your access was blocked by the admin. Contact the admin if you need help.'],
-    web_closed: ['amber', 'shield', 'Web app closed', 'Web app access is closed for your account. You still receive signal alerts in Telegram.']
-  }[acc] || ['amber', 'shield', 'Access unavailable', 'Open this page from the Telegram bot.'];
-  m.innerHTML = `<div class="card gate"><div class="ring ${cfg[0]}">${ic(cfg[1])}</div><h2>${cfg[2]}</h2><p>${cfg[3]}</p>
-    ${sum([['Name', esc(p.name || '—')], ['Telegram ID', esc(id)]])}${again}</div>`;
-  if (acc === 'web_closed') GATE_T = setTimeout(loadAll, 15000);
-}
-
-/* ---------- profile card ---------- */
-function profileCard() {
-  const p = (STATE.status && STATE.status.profile) || {};
-  if (!p.id) return '';
-  const adm = p.role === 'admin', me = STATE.me, st = (!adm && me && me.stats) || null;
-  const nm = p.name || (adm ? 'Admin' : 'User');
-  const sg = n => (n >= 0 ? '+' : '') + Number(n).toFixed(2);
-  const tags = [
-    adm ? `<span class="pill open">${ic('shield', 'sm')}Admin</span>` : `<span class="pill tp">${ic('check', 'sm')}Approved</span>`,
-    `<span class="pill tp">${ic('globe', 'sm')}Web access</span>`,
-    p.alerts ? `<span class="pill tp">${ic('bell', 'sm')}Alerts ON</span>` : `<span class="pill mute">${ic('bell', 'sm')}Alerts OFF</span>`
-  ];
-  if (!adm && me) {
-    const on = me.allow_auto && me.auto_enabled && me.has_keys && me.master_on;
-    tags.push(on ? `<span class="pill tp">${ic('bolt2', 'sm')}Auto-trade ON</span>` : `<span class="pill mute">${ic('bolt2', 'sm')}${me.allow_auto ? 'Auto-trade OFF' : 'Auto-trade locked'}</span>`);
-  }
-  const stats = st ? `<div class="u-stats">
-    <div><span>PnL</span><b class="${(st.pnl_usdt || 0) >= 0 ? 'pos' : 'neg'}">${sg(st.pnl_usdt || 0)}</b></div>
-    <div><span>Win</span><b>${st.win_rate != null ? st.win_rate + '%' : '—'}</b></div>
-    <div><span>Trades</span><b>${st.trades || 0}</b></div></div>` : '';
-  return `<div class="prof"><div class="prof-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-    <div class="prof-id"><b>${esc(nm)}</b><small>${p.username ? '@' + esc(p.username) + ' · ' : ''}ID <span class="cp" data-copy="${esc(p.id)}">${esc(p.id)}</span></small></div></div>
-    <div class="prof-tags">${tags.join('')}</div>${stats}
-    ${p.joined_ts ? `<div class="prof-since">Member · ${esc(joinedTxt(p.joined_ts))}</div>` : ''}</div>`;
-}
-function wireProfile() {
-  document.querySelectorAll('.prof [data-copy]').forEach(el => el.addEventListener('click', () => {
-    try { navigator.clipboard.writeText(el.dataset.copy); toast('ID copied'); } catch { toast(el.dataset.copy); }
-  }));
-}
-
 function renderHome() {
   const s = STATE.stats || {};
-  const st = STATE.status || {};
   const open = STATE.signals.filter(x => x.status === 'OPEN');
   const pnl = Number(s.total_pnl_pct ?? 0);
   const pfDisp = s.profit_factor != null ? s.profit_factor : (s.total_closed > 0 && s.losses === 0 ? '∞' : '—');
-  const slots = Number(st.max_active_signals || 0), used = Number(st.open_count ?? open.length);
-  const usedPct = slots ? Math.min(100, Math.round(used / slots * 100)) : 0;
-  const lastScan = Number(st.last_scan) > 0 ? ago(Number(st.last_scan)) : '—';
-  let h = `<div class="ov">
-    <div class="ov-h"><span class="ic green">${ic('target')}</span><div style="flex:1;min-width:0"><b>EMA Pullback</b><small>4H → 1H → 15M → 5M · EMA 9/21/50</small></div>
-      <span class="pill ${st.scanning ? 'tp' : 'warn'}">${st.scanning ? 'Scanning' : 'Paused'}</span></div>
-    <div class="ov-g">
-      <div><b>${used}<span style="display:inline;font-size:13px;color:var(--dim);letter-spacing:0;text-transform:none"> / ${slots || '—'}</span></b><span>Active signals</span><div class="ov-bar"><i style="width:${usedPct}%"></i></div></div>
-      <div><b>${st.watchlist_count ?? 0}<span style="display:inline;font-size:13px;color:var(--dim);letter-spacing:0;text-transform:none"> / ${st.discovery_count ?? 0}</span></b><span>Priority coins</span></div>
-      <div><b>${esc(lastScan)}</b><span>Last scan</span></div>
-      <div><b>${s.total_closed ?? 0}</b><span>Signals closed</span></div>
-    </div></div>`;
-  h += btcCard();
+  let h = btcCard();
+  h += myTradeHome();
   h += `<div class="grid2">
     <div class="tile"><div class="ic green">${ic('award')}</div><b>${s.win_rate ?? '—'}${s.win_rate!=null?'%':''}</b><span>Win rate</span></div>
-    <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.wins ?? Math.round((s.total_closed || 0) * (s.win_rate || 0) / 100)}</b><span>Winning signals</span></div>
+    <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.total_closed ?? 0}</b><span>Closed trades</span></div>
     <div class="tile"><div class="ic ${pnl>=0?'green':'red'}">${ic(pnl>=0?'up':'down')}</div><b class="${pnl>=0?'pos':'neg'}">${pct(pnl)}</b><span>Total PnL</span></div>
     <div class="tile"><div class="ic violet">${ic('dollar')}</div><b>${pfDisp}</b><span>Profit factor</span></div>
   </div>`;
-  const top = (STATE.watchlist || []).filter(w => Number(w.opportunity_score) > 0).sort((a, b) => b.opportunity_score - a.opportunity_score).slice(0, 3);
-  if (top.length) {
-    h += `<div class="card"><div class="card-h"><span class="ic cyan">${ic('eye')}</span>Closest to a signal<span class="right">Top ${top.length}</span></div>` + top.map(w => {
-      const long = w.setup_bias === 'LONG', hasDir = w.setup_bias === 'LONG' || w.setup_bias === 'SHORT';
-      return `<div class="top-row"><span class="sy">${esc(sym(w.symbol))}</span>${hasDir ? `<span class="pill ${long ? 'long' : 'short'}">${ic(long ? 'aup' : 'adown', 'sm')}${esc(w.setup_bias)}</span>` : ''}
-        <span class="mid">${esc(String(w.setup_state || 'WATCHING').toLowerCase().replace(/^\w/, c => c.toUpperCase()))}</span><span class="sc">${Math.round(w.opportunity_score)}</span></div>`;
-    }).join('') + `</div>`;
+  const bs = Object.entries(s.by_setup || {});
+  if (bs.length) {
+    h += `<div class="card"><div class="card-h"><span class="ic violet">${ic('target')}</span>Performance by setup</div>` + bs.map(([k, v]) => {
+      const nm = k.replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
+      const spnl = Number(v.pnl_pct ?? 0);
+      return `<div class="row"><label>${esc(nm)}<small style="display:block;color:var(--dim);font-size:11.5px">${v.closed} closed · win ${v.win_rate ?? '—'}%</small></label>
+        <b class="${spnl>=0?'pos':'neg'}">${pct(spnl)}</b></div>`; }).join('') + `</div>`;
   }
   h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
   h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
   return h + `</div>`;
+}
+
+function myTradeHome() {
+  const me = STATE.me;
+  if (STATE.isAdmin || !me) return '';
+  if (!me.has_keys || !me.allow_auto) {
+    const msg = !me.allow_auto ? 'Auto-trade is not enabled for your account yet. Ask the admin.' : 'Add your Binance API keys in Settings to trade automatically.';
+    return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill mute">OFF</span></span></div><div class="muted" style="color:var(--dim);font-size:12.5px">${esc(msg)}</div></div>`;
+  }
+  const st = me.stats || {};
+  const on = me.auto_enabled && me.master_on;
+  const d = Number(st.pnl_24h_usdt || 0), t = Number(st.pnl_usdt || 0);
+  const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
+  return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill ${on?'tp':'mute'}">${on?'ON · LIVE':(me.master_on?'OFF':'PAUSED')}</span></span></div>
+    <div class="grid2" style="margin:0">
+      <div class="tile"><div class="ic ${d>=0?'green':'red'}">${ic(d>=0?'up':'down')}</div><b class="${d>=0?'pos':'neg'}">${sg(d)}</b><span>Last 24h (USDT)</span></div>
+      <div class="tile"><div class="ic ${t>=0?'green':'red'}">${ic('dollar')}</div><b class="${t>=0?'pos':'neg'}">${sg(t)}</b><span>Total PnL (USDT)</span></div>
+      <div class="tile"><div class="ic green">${ic('award')}</div><b>${st.win_rate ?? '—'}${st.win_rate!=null?'%':''}</b><span>Win rate · ${st.trades || 0} trades</span></div>
+      <div class="tile"><div class="ic blue">${ic('zap')}</div><b>${st.open_count || 0}</b><span>Open trades</span></div>
+    </div></div>`;
 }
 
 function sigCard(s) {
@@ -957,7 +787,7 @@ async function renderSettings(m) {
     }
   }
   if (!renderSettings._init) { renderSettings._init = 1; SET_OPEN.add('Bot control'); }
-  const s = STATE.settings; let h = profileCard();
+  const s = STATE.settings; let h = '';
   for (const [icon, color, title, note, fields] of GROUPS) {
     h += `<div class="card col ${SET_OPEN.has(title)?'open':''}" data-sec="${esc(title)}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}<span class="chev">${ic('chev')}</span></div><div class="card-b">` + (note?`<div class="set-note">${esc(note)}</div>`:'');
     for (const [type, label, key, hint] of fields) {
@@ -973,7 +803,7 @@ async function renderSettings(m) {
   }
   m.innerHTML = h + '<div style="height:70px"></div>';
   $('#savebar').style.display = '';
-  wireSettings(); markDirty(); wireProfile();
+  wireSettings(); markDirty();
   document.querySelectorAll('.card.col .card-h').forEach(hd => hd.addEventListener('click', () => {
     const c = hd.parentElement, k = c.dataset.sec;
     c.classList.toggle('open');
@@ -1070,7 +900,7 @@ async function renderMySettings(m) {
   const me = STATE.me, s = me.settings || {};
   const col = (key, icon, color, title, body) => `<div class="card col ${SET_OPEN.has(key)?'open':''}" data-sec="${key}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${title}<span class="chev">${ic('chev')}</span></div><div class="card-b">${body}</div></div>`;
   const gate = me.allow_auto ? '<span class="pill tp">Allowed</span>' : '<span class="pill sl">Closed by admin</span>';
-  let h = profileCard() + col('My auto-trade','bolt2','amber','My auto-trade',
+  let h = col('My auto-trade','bolt2','amber','My auto-trade',
     `<div class="row"><label>Admin access<small>LIVE only · the admin opens or closes this</small></label>${gate}</div>
      <div class="row"><label>Auto-trade<small>${me.master_on ? 'Trades every new signal on your Binance account' : 'Paused by the admin'}</small></label>
      <div class="toggle ${me.auto_enabled?'on':''}" id="tgMine"><i></i></div></div>`);
@@ -1098,7 +928,7 @@ async function renderMySettings(m) {
   h += col('Binance API keys','bolt2','cyan','Binance API keys', kb);
   m.innerHTML = h + '<div style="height:70px"></div>';
   $('#savebar').style.display = '';
-  wireSettings(); markDirty(); wireProfile();
+  wireSettings(); markDirty();
   document.querySelectorAll('.card.col .card-h').forEach(hd => hd.addEventListener('click', () => {
     const c = hd.parentElement, k = c.dataset.sec;
     c.classList.toggle('open');
@@ -1169,58 +999,47 @@ async function renderUsers(m) {
     }
   }
   const all = Object.entries(STATE.users).map(([id, u]) => Object.assign({id}, u));
-  const denied = u => u.status === 'blocked' || u.status === 'rejected';
-  const cnt = { all: all.length, pending: 0, approved: 0, denied: 0 };
-  all.forEach(u => { if (u.status === 'pending') cnt.pending++; else if (u.status === 'approved') cnt.approved++; else if (denied(u)) cnt.denied++; });
+  const cnt = { all: all.length, pending: 0, approved: 0, blocked: 0 };
+  all.forEach(u => { if (cnt[u.status] !== undefined) cnt[u.status]++; });
   const autoLive = all.filter(u => u.status === 'approved' && u.allow_auto && u.auto_enabled && u.has_keys).length;
   const totPnl = all.reduce((a, u) => a + (Number(u.pnl_usdt) || 0), 0);
   const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
-  const order = { pending: 0, approved: 1, rejected: 2, blocked: 3 };
-  const rows = all.filter(u => USR_F === 'all' || (USR_F === 'denied' ? denied(u) : u.status === USR_F))
-    .sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4) || (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0) || (b.joined_ts || 0) - (a.joined_ts || 0));
+  const order = { pending: 0, approved: 1, blocked: 2 };
+  const rows = all.filter(u => USR_F === 'all' || u.status === USR_F)
+    .sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0));
 
   let h = `<div class="u-sum">
     <div><b>${cnt.all}</b><span>Users</span></div>
-    <div><b style="${cnt.pending ? 'color:var(--amber)' : ''}">${cnt.pending}</b><span>Pending</span></div>
+    <div><b class="${cnt.pending ? '' : ''}" style="${cnt.pending ? 'color:var(--amber)' : ''}">${cnt.pending}</b><span>Pending</span></div>
     <div><b style="color:var(--green)">${autoLive}</b><span>Auto ON</span></div>
     <div><b class="${totPnl >= 0 ? 'pos' : 'neg'}">${sg(totPnl)}</b><span>PnL USDT</span></div>
   </div>`;
   h += `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${rows.length}</span></div>
-    <div class="filters">${[['all','All'],['pending','Pending'],['approved','Approved'],['denied','Denied']].map(([k, l]) => `<div class="f ${USR_F === k ? 'on' : ''}" data-uf="${k}">${l} · ${cnt[k]}</div>`).join('')}</div>`;
+    <div class="filters">${[['all','All'],['pending','Pending'],['approved','Approved'],['blocked','Blocked']].map(([k, l]) => `<div class="f ${USR_F === k ? 'on' : ''}" data-uf="${k}">${l} · ${cnt[k]}</div>`).join('')}</div>`;
 
   h += rows.length ? rows.map(u => {
-    const id = u.id, nm = u.name || id, st = u.status, ap = st === 'approved';
-    const cls = ap ? 'tp' : st === 'pending' ? 'warn' : st === 'blocked' ? 'sl' : 'mute';
+    const id = u.id, nm = u.name || id, ap = u.status === 'approved';
+    const cls = ap ? 'tp' : u.status === 'blocked' ? 'sl' : 'warn';
     const pnl = Number(u.pnl_usdt) || 0, wr = u.win_rate;
     const live = ap && u.allow_auto && u.auto_enabled && u.has_keys;
-    const badges = ap ? [
+    const badges = [
       u.has_keys ? `<span class="pill open">${ic('check','sm')}Keys</span>` : `<span class="pill mute">No keys</span>`,
       live ? `<span class="pill tp">${ic('bolt2','sm')}Auto ON</span>` : `<span class="pill mute">Auto OFF</span>`,
-      u.alerts === false ? `<span class="pill mute">${ic('bell','sm')}Alerts OFF</span>` : '',
-      u.web === false ? `<span class="pill sl">${ic('globe','sm')}Web closed</span>` : '',
       u.open ? `<span class="pill open">${u.open} open</span>` : ''
-    ].join('') : (st === 'pending' ? `<span class="pill warn">Waiting for your decision</span>` : '');
+    ].join('');
     const stats = ap ? `<div class="u-stats">
       <div><span>PnL</span><b class="${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}</b></div>
       <div><span>Win</span><b>${wr != null ? wr + '%' : '—'}</b></div>
       <div><span>Trades</span><b>${u.trades || 0}</b></div></div>` : '';
-    const sw = (key, label, small, on) => `<div class="crow"><label>${label}<small>${small}</small></label><div class="toggle ${on ? 'on' : ''}" data-flag="${esc(id)}:${key}"><i></i></div></div>`;
-    const ctl = ap ? `<div class="u-ctl">
-      ${sw('allow', 'Auto-trade LIVE', 'User may trade on their own Binance keys', u.allow_auto)}
-      ${sw('alerts', 'Signal alerts', 'Telegram messages when signals open / close', u.alerts !== false)}
-      ${sw('web', 'Web app access', 'Can open the Open Bot mini app', u.web !== false)}</div>` : '';
-    const btn = (a, c, i, t) => `<button class="${c}" data-user-action="${a}:${esc(id)}">${ic(i,'sm')}${t}</button>`;
-    const acts = st === 'pending' ? btn('approve', 'ok', 'check', 'Approve') + btn('reject', 'no', 'x', 'Reject')
-      : ap ? btn('block', 'no', 'x', 'Block user')
-      : st === 'blocked' ? btn('approve', 'ok', 'check', 'Unblock')
-      : btn('approve', 'ok', 'check', 'Approve');
-    return `<div class="ucard ${esc(st)}">
+    const tg1 = ap ? `<label>Auto-trade LIVE</label><div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}"><i></i></div>` : '<span class="sp"></span>';
+    const acts = `${!ap ? `<button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>` : ''}${u.status !== 'blocked' ? `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>` : ''}`;
+    return `<div class="ucard ${esc(u.status)}">
       <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">${esc(id)}</span>${u.username ? '<span>· @' + esc(u.username) + '</span>' : ''}${u.joined_ts ? '<span>· ' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
-        <span class="pill ${cls}">${esc(st)}</span></div>
-      ${badges ? `<div class="u-badges">${badges}</div>` : ''}
-      ${stats}${ctl}
-      <div class="u-act">${acts}</div>
+        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">${esc(id)}</span>${u.joined_ts ? '<span>· ' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
+        <span class="pill ${cls}">${esc(u.status)}</span></div>
+      <div class="u-badges">${badges}</div>
+      ${stats}
+      <div class="u-foot">${tg1}${acts}</div>
     </div>`;
   }).join('') : `<div class="empty">${ic('users')}No users here.</div>`;
   m.innerHTML = h + '</div>';
@@ -1230,14 +1049,11 @@ async function renderUsers(m) {
   document.querySelectorAll('[data-copy]').forEach(el => el.addEventListener('click', () => {
     try { navigator.clipboard.writeText(el.dataset.copy); toast('ID copied'); } catch { toast(el.dataset.copy); }
   }));
-  document.querySelectorAll('[data-flag]').forEach(el => el.addEventListener('click', async () => {
-    const idx = el.dataset.flag.indexOf(':'), id = el.dataset.flag.slice(0, idx), key = el.dataset.flag.slice(idx + 1);
-    const next = !el.classList.contains('on');
-    el.classList.toggle('on', next);
+  document.querySelectorAll('[data-allow]').forEach(el => el.addEventListener('click', async () => {
+    const id = el.dataset.allow, next = !el.classList.contains('on');
     try {
-      if (key === 'allow') await api('/api/users/' + encodeURIComponent(id) + '/allow', {method:'POST', body: JSON.stringify({allow: next})});
-      else await api('/api/users/' + encodeURIComponent(id) + '/flags', {method:'POST', body: JSON.stringify({[key]: next})});
-      toast({allow: next ? 'Auto-trade opened ✓' : 'Auto-trade closed', alerts: next ? 'Alerts ON ✓' : 'Alerts OFF', web: next ? 'Web access opened ✓' : 'Web access closed'}[key]);
+      await api('/api/users/' + encodeURIComponent(id) + '/allow', {method:'POST', body: JSON.stringify({allow: next})});
+      toast(next ? 'Auto-trade opened for user ✓' : 'Auto-trade closed for user');
     } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
     refresh();
   }));
@@ -1247,14 +1063,13 @@ async function renderUsers(m) {
     const id = btn.dataset.userAction.slice(idx + 1);
     const run = async () => {
       try {
-        const status = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'blocked';
-        await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status})});
-        toast(action === 'approve' ? 'User approved ✓' : action === 'reject' ? 'Request rejected' : 'User blocked');
+        await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status: action==='approve'?'approved':'blocked'})});
+        toast(action==='approve' ? 'User approved ✓' : 'User blocked');
       } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
       refresh();
     };
-    if (action !== 'approve') {
-      const msg = action === 'reject' ? 'Reject this request?' : 'Block this user? Auto-trade stops and the app closes for them.';
+    if (action === 'block') {
+      const msg = 'Block this user?';
       if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && run()); else if (confirm(msg)) run();
     } else run();
   }));
