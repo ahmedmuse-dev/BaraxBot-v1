@@ -9,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "barax-pullback-3.1";
+export const BUILD = "barax-pullback-3.2";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -21,7 +21,7 @@ const BINANCE_API_SECRET = (process.env.BINANCE_API_SECRET || "").trim();
 const BINANCE_TESTNET_API_KEY = (process.env.BINANCE_TESTNET_API_KEY || "").trim();
 const BINANCE_TESTNET_API_SECRET = (process.env.BINANCE_TESTNET_API_SECRET || "").trim();
 
-export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "/data");
+export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 } catch {
@@ -165,7 +165,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 8;
+export const SETTINGS_VER = 9;
 
 export interface Settings {
   settings_ver: number;
@@ -219,7 +219,7 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   settings_ver: SETTINGS_VER,
 
-  discovery_interval_hours: 1,
+  discovery_interval_hours: 0.5,
   discovery_pool_size: 100,
   priority_watchlist_size: 30,
   reeval_interval_min: 15,
@@ -303,6 +303,12 @@ export function getSettings(): Settings {
         // The previous default sized by fixed margin, which made wider stops risk more USDT.
         if (raw.sizing_by_margin === true) s.sizing_by_margin = false;
       }
+      // Refresh the market universe twice as often, but preserve a non-default admin interval.
+      // This migration runs for every older settings version, including versions that also
+      // require the broader legacy migration above.
+      if (oldVer < 9 && Number(raw.discovery_interval_hours) === 1) {
+        s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+      }
       s.settings_ver = SETTINGS_VER;
       saveJson(F_SETTINGS, s);
     }
@@ -312,7 +318,7 @@ export function getSettings(): Settings {
 }
 
 const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
-  discovery_interval_hours: ["float", 0.5, 24],
+  discovery_interval_hours: ["float", 0.25, 24],
   discovery_pool_size: ["int", 10, 150],
   priority_watchlist_size: ["int", 3, 50],
   reeval_interval_min: ["int", 5, 120],
@@ -983,6 +989,7 @@ export interface PullbackResult {
   start?: number; // open time of the first candle of this pullback episode (identifies the pullback)
   extreme?: number; // pullback low (LONG) / pullback high (SHORT)
   swing?: number; // swing low (LONG) / swing high (SHORT) the pullback must hold
+  targetLevel?: number; // nearest opposing structure level before the pullback (resistance for LONG / support for SHORT)
   touchAtr?: number; // closest approach to EMA21 (ATR units, >0 = stopped short of the EMA, <0 = pierced it)
 }
 
@@ -1051,13 +1058,22 @@ export function detectPullback15m(c15: Candle[], dir: Dir, S: Settings): Pullbac
     return { ...res, reason: "structure_broken" };
   }
 
+  // Identify nearby opposing structure so the fixed-RR target is not placed straight
+  // through a recent resistance (LONG) or support (SHORT).
+  const targetFrom = Math.max(0, start - 24);
+  let targetLevel = long ? -Infinity : Infinity;
+  for (let i = targetFrom; i < start; i++) {
+    targetLevel = long ? Math.max(targetLevel, c15[i].high) : Math.min(targetLevel, c15[i].low);
+  }
+  if (!Number.isFinite(targetLevel)) targetLevel = NaN;
+
   // Closest approach to EMA21 across the episode (signed: >0 stopped short of the EMA, <0 pierced it)
   let touchAtr = Infinity;
   for (let i = start; i <= j; i++) {
     const d = long ? (c15[i].low - e21[i]) / a : (e21[i] - c15[i].high) / a;
     if (Math.abs(d) < Math.abs(touchAtr)) touchAtr = d;
   }
-  return { ...res, ok: true, reason: undefined, start: c15[start].time, extreme, swing, touchAtr };
+  return { ...res, ok: true, reason: undefined, start: c15[start].time, extreme, swing, targetLevel, touchAtr };
 }
 
 export interface ConfirmResult {
@@ -1214,6 +1230,12 @@ export function buildPullbackSignal(
   if (!(entry > 0) || !(risk > 0) || !Number.isFinite(risk)) return { sig: null, reason: "rr_or_sl", score: 0 };
   const riskAtr = risk / pb.atr;
   if (riskAtr < MIN_RISK_ATR || (risk / entry) * 100 > S.max_sl_pct) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const targetRoom = long ? Number(pb.targetLevel) - entry : entry - Number(pb.targetLevel);
+  // If recent opposing structure sits between entry and the required 2R target,
+  // reject the setup instead of pretending that the full target has clear room.
+  if (Number.isFinite(pb.targetLevel) && targetRoom > 0 && targetRoom < risk * S.min_rr) {
+    return { sig: null, reason: "rr_or_sl", score: 0 };
+  }
   const tp = long ? entry + risk * S.min_rr : entry - risk * S.min_rr;
   const score = scorePullback(dir, pb, cf, ctx, riskAtr, S);
   if (score < S.min_score) return { sig: null, reason: "low_score", score };
