@@ -439,7 +439,6 @@ export function getMe(id: string) {
   const G = APP.getSettings();
   return {
     is_admin: APP.isAdmin(id),
-    profile: APP.userProfile(id),
     allow_auto: u.allow_auto,
     auto_enabled: u.auto_enabled,
     master_on: G.users_auto_trade_enabled,
@@ -547,40 +546,13 @@ export async function testMyKeys(id: string): Promise<{ ok: boolean; error?: str
 }
 
 export function adminSetAllow(target: string, allow: boolean): boolean {
-  const rec = APP.getUser(target);
-  if (!rec || rec.status !== "approved") return false;
+  if (!APP.getUsers()[target]) return false;
   const u = ut(target);
   u.allow_auto = Boolean(allow);
   if (!allow) u.auto_enabled = false;
   saveUT();
   dm(target, allow ? "✅ Auto-trade is now available for you. Open Settings to turn it on." : "⛔ Auto-trade was turned off for you by the admin.");
   APP.emitUpdate("user_trade");
-  return true;
-}
-
-/** Called when a user is rejected or blocked: auto-trade must stop immediately. */
-export function onAccessRevoked(id: string): void {
-  const u = UT[String(id)];
-  if (!u) return;
-  u.auto_enabled = false;
-  u.allow_auto = false;
-  saveUT();
-  APP.emitUpdate("user_trade");
-}
-
-/** Admin flips alerts / web access for one user and the user is told in Telegram. */
-export function adminSetFlags(target: string, flags: { alerts?: boolean; web?: boolean }): boolean {
-  const before = APP.getUser(target);
-  if (!before) return false;
-  const after = APP.setUserFlags(target, flags);
-  if (!after) return false;
-  if (typeof flags.web === "boolean" && (before.web !== false) !== flags.web) {
-    dm(target, flags.web ? "🌐 Web app access was opened for you. Tap Open Bot to continue." : "🌐 Web app access was closed by the admin. You can still receive alerts here.");
-  }
-  if (typeof flags.alerts === "boolean" && (before.alerts !== false) !== flags.alerts) {
-    dm(target, flags.alerts ? "🔔 Signal alerts are ON for you." : "🔕 Signal alerts were turned off by the admin.");
-  }
-  APP.emitUpdate("user_flags");
   return true;
 }
 
@@ -591,8 +563,6 @@ export function adminUsersView() {
     const st = userStats(id);
     out[id] = {
       ...rec,
-      alerts: rec.alerts !== false,
-      web: rec.web !== false,
       has_keys: Boolean(u?.keys),
       allow_auto: Boolean(u?.allow_auto),
       auto_enabled: Boolean(u?.auto_enabled),
