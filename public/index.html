@@ -257,6 +257,15 @@
   .u-foot button.ok{color:var(--green);border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.1);}
   .u-foot button.no{color:var(--red);border-color:rgba(255,93,115,.4);background:rgba(255,93,115,.08);}
   .u-foot button:active{transform:scale(.97);}
+  .u-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;}
+  .u-tabs .f{text-align:center;}
+  .u-id small{gap:5px;}
+  .u-pnl{flex:none;text-align:right;font-weight:800;font-size:15px;font-variant-numeric:tabular-nums;line-height:1.1;}
+  .u-pnl small{display:block;font-size:9.5px;font-weight:700;letter-spacing:.06em;color:var(--dim);margin-top:2px;}
+  .u-tag{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--dim);background:rgba(157,176,143,.1);padding:3px 8px;border-radius:99px;white-space:nowrap;}
+  .u-tag.ok{color:var(--green);background:rgba(74,222,128,.12);}
+  .u-foot{gap:6px;}
+  .u-foot .ib{width:30px;height:30px;border-radius:9px;padding:0;}
   .card.col .card-h{margin:0;cursor:pointer;user-select:none;}
   .card.col.open .card-h{margin-bottom:12px;}
   .card.col .card-b{display:none;} .card.col.open .card-b{display:block;}
@@ -988,7 +997,7 @@ async function renderMySettings(m) {
 }
 
 /* users */
-let USR_F = 'all';
+let USR_F = 'active';
 function joinedTxt(ts) {
   if (!ts) return '';
   const d = Math.floor((Date.now() - ts) / 86400000);
@@ -1004,49 +1013,45 @@ async function renderUsers(m) {
     }
   }
   const all = Object.entries(STATE.users).map(([id, u]) => Object.assign({id}, u));
-  const cnt = { all: all.length, pending: 0, approved: 0, blocked: 0 };
-  all.forEach(u => { if (cnt[u.status] !== undefined) cnt[u.status]++; });
-  const autoLive = all.filter(u => u.status === 'approved' && u.allow_auto && u.auto_enabled && u.has_keys).length;
-  const totPnl = all.reduce((a, u) => a + (Number(u.pnl_usdt) || 0), 0);
+  const isActive = u => u.status === 'approved';
+  const cnt = { active: all.filter(isActive).length, pending: all.filter(u => !isActive(u)).length };
   const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
-  const order = { pending: 0, approved: 1, blocked: 2 };
-  const rows = all.filter(u => USR_F === 'all' || u.status === USR_F)
-    .sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0));
+  const rows = all.filter(u => USR_F === 'active' ? isActive(u) : !isActive(u))
+    .sort((a, b) => USR_F === 'active'
+      ? (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0)
+      : (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || (Number(b.joined_ts) || 0) - (Number(a.joined_ts) || 0));
 
-  let h = `<div class="u-sum">
-    <div><b>${cnt.all}</b><span>Users</span></div>
-    <div><b class="${cnt.pending ? '' : ''}" style="${cnt.pending ? 'color:var(--amber)' : ''}">${cnt.pending}</b><span>Pending</span></div>
-    <div><b style="color:var(--green)">${autoLive}</b><span>Auto ON</span></div>
-    <div><b class="${totPnl >= 0 ? 'pos' : 'neg'}">${sg(totPnl)}</b><span>PnL USDT</span></div>
-  </div>`;
-  h += `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${rows.length}</span></div>
-    <div class="filters">${[['all','All'],['pending','Pending'],['approved','Approved'],['blocked','Blocked']].map(([k, l]) => `<div class="f ${USR_F === k ? 'on' : ''}" data-uf="${k}">${l} · ${cnt[k]}</div>`).join('')}</div>`;
+  let h = `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${all.length}</span></div>
+    <div class="u-tabs">${[['active','Active'],['pending','Pending']].map(([k, l]) => `<div class="f ${USR_F === k ? 'on' : ''}" data-uf="${k}">${l} · ${cnt[k]}</div>`).join('')}</div>`;
 
   h += rows.length ? rows.map(u => {
-    const id = u.id, nm = u.name || id, ap = u.status === 'approved';
-    const cls = ap ? 'tp' : u.status === 'blocked' ? 'sl' : 'warn';
+    const id = u.id, nm = u.name || id, ap = isActive(u), blk = u.status === 'blocked';
     const pnl = Number(u.pnl_usdt) || 0, wr = u.win_rate;
     const live = ap && u.allow_auto && u.auto_enabled && u.has_keys;
-    const badges = [
-      u.has_keys ? `<span class="pill open">${ic('check','sm')}Keys</span>` : `<span class="pill mute">No keys</span>`,
-      live ? `<span class="pill tp">${ic('bolt2','sm')}Auto ON</span>` : `<span class="pill mute">Auto OFF</span>`,
-      u.open ? `<span class="pill open">${u.open} open</span>` : ''
-    ].join('');
-    const stats = ap ? `<div class="u-stats">
-      <div><span>PnL</span><b class="${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}</b></div>
-      <div><span>Win</span><b>${wr != null ? wr + '%' : '—'}</b></div>
-      <div><span>Trades</span><b>${u.trades || 0}</b></div></div>` : '';
-    const tg1 = ap ? `<label>Auto-trade LIVE</label><div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}"><i></i></div>` : '<span class="sp"></span>';
-    const acts = `${!ap ? `<button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>` : ''}${u.status !== 'blocked' ? `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>` : ''}`;
-    return `<div class="ucard ${esc(u.status)}">
+    const idLine = `<span class="uid" data-copy="${esc(id)}">${esc(id)}</span>`;
+    if (ap) {
+      const sub = `${idLine}<span>· ${u.trades || 0} trades</span><span>· Win ${wr != null ? wr + '%' : '—'}</span>`;
+      return `<div class="ucard approved">
+        <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
+          <div class="u-id"><b>${esc(nm)}</b><small>${sub}</small></div>
+          <div class="u-pnl ${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}<small>USDT</small></div></div>
+        <div class="u-foot">
+          <span class="u-tag ${u.has_keys ? 'ok' : ''}">${u.has_keys ? ic('check','sm') + 'Keys' : 'No keys'}</span>
+          <span class="u-tag ${live ? 'ok' : ''}">${live ? 'Auto ON' : 'Auto OFF'}${u.open ? ' · ' + u.open + ' open' : ''}</span>
+          <span class="sp"></span>
+          <div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}" title="Allow live auto-trade"><i></i></div>
+          <button class="ib no" data-user-action="block:${esc(id)}" title="Block">${ic('x','sm')}</button>
+        </div></div>`;
+    }
+    return `<div class="ucard ${blk ? 'blocked' : 'pending'}">
       <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-        <div class="u-id"><b>${esc(nm)}</b><small><span class="uid" data-copy="${esc(id)}">${esc(id)}</span>${u.joined_ts ? '<span>· ' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
-        <span class="pill ${cls}">${esc(u.status)}</span></div>
-      <div class="u-badges">${badges}</div>
-      ${stats}
-      <div class="u-foot">${tg1}${acts}</div>
-    </div>`;
-  }).join('') : `<div class="empty">${ic('users')}No users here.</div>`;
+        <div class="u-id"><b>${esc(nm)}</b><small>${idLine}${u.joined_ts ? '<span>· ' + esc(joinedTxt(u.joined_ts)) + '</span>' : ''}</small></div>
+        <span class="pill ${blk ? 'sl' : 'warn'}">${blk ? 'Blocked' : 'Pending'}</span></div>
+      <div class="u-foot"><span class="sp"></span>
+        <button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>
+        ${blk ? '' : `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>`}
+      </div></div>`;
+  }).join('') : `<div class="empty">${ic('users')}${USR_F === 'active' ? 'No active users yet.' : 'No pending or blocked users.'}</div>`;
   m.innerHTML = h + '</div>';
 
   const refresh = async () => { try { STATE.users = await api('/api/users'); } catch { STATE.users = null; } render(); };
