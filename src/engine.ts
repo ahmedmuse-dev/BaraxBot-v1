@@ -9,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "barax-pullback-3.0";
+export const BUILD = "barax-pullback-3.1";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -165,7 +165,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 7;
+export const SETTINGS_VER = 8;
 
 export interface Settings {
   settings_ver: number;
@@ -219,7 +219,7 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   settings_ver: SETTINGS_VER,
 
-  discovery_interval_hours: 4,
+  discovery_interval_hours: 1,
   discovery_pool_size: 100,
   priority_watchlist_size: 30,
   reeval_interval_min: 15,
@@ -237,21 +237,21 @@ export const DEFAULTS: Settings = {
   min_score: 80,
   min_rr: 2.0,
   sl_atr_mult: 0.3,
-  max_sl_pct: 3.0,
-  min_atr_pct_15m: 0.15,
+  max_sl_pct: 2.0,
+  min_atr_pct_15m: 0.20,
   max_atr_pct_15m: 3.0,
   max_funding_rate_pct: 0.05,
   volume_mult_min: 1.2,
   rsi_long_max: 60.0,
   rsi_short_min: 40.0,
   pullback_lookback: 6,
-  pullback_tol_atr: 0.35,
+  pullback_tol_atr: 0.50,
 
   auto_trade_enabled: false,
   users_auto_trade_enabled: true,
   testnet: true,
   leverage: 5,
-  sizing_by_margin: true,
+  sizing_by_margin: false,
   margin_usdt: 10.0,
   risk_usdt: 10.0,
   max_open_positions: 3,
@@ -277,7 +277,7 @@ export function getSettings(): Settings {
     const oldVer = Number(raw.settings_ver || 0);
     if (oldVer < SETTINGS_VER) {
       if (oldVer < 7) {
-        // Single-strategy migration: move every strategy value to the EMA Pullback defaults
+        // Single-strategy migration: move legacy strategy values to EMA Pullback defaults.
         Object.assign(s, {
           discovery_pool_size: DEFAULTS.discovery_pool_size,
           priority_watchlist_size: DEFAULTS.priority_watchlist_size,
@@ -292,6 +292,16 @@ export function getSettings(): Settings {
           rsi_long_max: DEFAULTS.rsi_long_max,
           rsi_short_min: DEFAULTS.rsi_short_min,
         });
+      } else if (oldVer < 8) {
+        // Refine only values that still equal the old defaults; preserve admin customizations.
+        if (Number(raw.max_sl_pct) === 3.0) s.max_sl_pct = DEFAULTS.max_sl_pct;
+        if (Number(raw.min_score) === 75) s.min_score = DEFAULTS.min_score;
+        if (Number(raw.max_active_signals) === 4) s.max_active_signals = DEFAULTS.max_active_signals;
+        if (Number(raw.min_atr_pct_15m) === 0.15) s.min_atr_pct_15m = DEFAULTS.min_atr_pct_15m;
+        if (Number(raw.pullback_tol_atr) === 0.35) s.pullback_tol_atr = DEFAULTS.pullback_tol_atr;
+        if (Number(raw.discovery_interval_hours) === 4) s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+        // The previous default sized by fixed margin, which made wider stops risk more USDT.
+        if (raw.sizing_by_margin === true) s.sizing_by_margin = false;
       }
       s.settings_ver = SETTINGS_VER;
       saveJson(F_SETTINGS, s);
@@ -1081,9 +1091,17 @@ export function confirmEntry5m(c5: Candle[], dir: Dir, S: Settings, ref: { ema21
     ok: false, price: last.close, low: last.low, high: last.high, barTs: last.time, volRatio, bodyRatio, closeLoc,
   };
 
+  const structureFrom = Math.max(0, n - 3);
+  let priorHigh = -Infinity;
+  let priorLow = Infinity;
+  for (let i = structureFrom; i < n; i++) {
+    priorHigh = Math.max(priorHigh, c5[i].high);
+    priorLow = Math.min(priorLow, c5[i].low);
+  }
+  const structureBreak = long ? last.close > priorHigh : last.close < priorLow;
   const candleOk = long
-    ? last.close > last.open && last.close > prev.close && last.close > e9
-    : last.close < last.open && last.close < prev.close && last.close < e9;
+    ? last.close > last.open && last.close > prev.close && last.close > e9 && structureBreak
+    : last.close < last.open && last.close < prev.close && last.close < e9 && structureBreak;
   if (!candleOk || bodyRatio < MIN_BODY_RATIO || closeLoc < MIN_CLOSE_LOCATION) return { ...base, reason: "candle" };
   if (!(volRatio >= S.volume_mult_min)) return { ...base, reason: "volume" };
   if (Math.abs(last.close - ref.ema21) > CHASE_ATR * ref.atr) return { ...base, reason: "extended" };
@@ -1526,20 +1544,22 @@ export async function runMarketDiscovery(force = false): Promise<DiscoveryState>
         Number.isFinite(high24h) && Number.isFinite(low24h) && price
           ? ((high24h - low24h) / price) * 100
           : Math.abs(changePct);
-      // Exclude dead/flat contracts and extreme illiquid blow-offs
-      if (rangePct < 0.35 || rangePct > 45) continue;
+      // Exclude dead markets and only the most extreme outliers. High-volatility movers
+      // remain discoverable; the strategy ATR and spread gates decide if they are tradable.
+      if (rangePct < 0.35 || rangePct > 80) continue;
 
       const fundingPct = (markMap.get(sym)?.fundingRate ?? 0) * 100;
       if (Math.abs(fundingPct) > S.max_funding_rate_pct * 2.5) continue;
 
-      // Composite Market Discovery Score (0-100): liquidity + tight spread + tradable volatility + healthy funding
-      const liqScore = Math.min(1, Math.max(0, (Math.log10(Math.max(vol, 1)) - 6.3) / 3.2)); // ~2M..3B
-      const spreadScore = spreadPct === null ? 0.7 : Math.max(0, 1 - spreadPct / Math.max(S.max_spread_pct, 0.01));
-      const volSweet = Math.max(0, 1 - Math.abs(rangePct - 6.0) / 10.0);
-      const moveSweet = Math.min(1, Math.abs(changePct) / 6.0);
+      // Discovery favors tradable movement, not just the largest market caps/volume.
+      const liqScore = Math.min(1, Math.max(0, (Math.log10(Math.max(vol, 1)) - 6.3) / 3.2));
+      const spreadScore = spreadPct === null ? 0.65 : Math.max(0, 1 - spreadPct / Math.max(S.max_spread_pct, 0.01));
+      const volSweet = Math.max(0, 1 - Math.abs(rangePct - 8.0) / 18.0);
+      const moveSweet = Math.min(1, Math.abs(changePct) / 8.0);
       const fundScore = Math.max(0, 1 - Math.abs(fundingPct) / Math.max(S.max_funding_rate_pct * 2, 0.05));
+      const activityScore = Math.min(1, Math.max(0, Math.log10(Math.max(tradeCount, 1)) / 6));
       const discoveryScore = Math.round(
-        (liqScore * 40 + spreadScore * 20 + volSweet * 20 + moveSweet * 10 + fundScore * 10) * 10
+        (liqScore * 30 + spreadScore * 15 + volSweet * 15 + moveSweet * 25 + fundScore * 10 + activityScore * 5) * 10
       ) / 10;
 
       const prev = prevPoolMap.get(sym);
@@ -1830,7 +1850,13 @@ async function _wickCheck(s: SignalRecord): Promise<void> {
     const low = Number(r[3]);
     const slHit = long_ ? low <= s.sl : high >= s.sl;
     const tpHit = long_ ? high >= s.tp : low <= s.tp;
-    // If both levels were touched inside one candle, assume the stop came first
+    // OHLC candles cannot reveal intrabar ordering. If both levels were touched,
+    // use conservative SL-first accounting and make the ambiguity explicit.
+    if (slHit && tpHit) {
+      closeSignal(s.id, "SL", s.sl, "(ambiguous 1m candle; conservative SL-first)");
+      _WICK_FROM.delete(s.id);
+      return;
+    }
     if (slHit) {
       closeSignal(s.id, "SL", s.sl, "(wick)");
       _WICK_FROM.delete(s.id);
@@ -1853,7 +1879,7 @@ async function _refreshEntry(cand: SignalRecord, S: Settings): Promise<SignalRec
     mark = Number(mp.markPrice);
   } catch (e) {
     log.debug("mark price", cand.symbol, e instanceof Error ? e.message : e);
-    return cand;
+    return null;
   }
   if (!Number.isFinite(mark) || mark <= 0) return null;
   const long_ = cand.direction === "LONG";
@@ -1979,12 +2005,13 @@ function _entryToCoin(item: PriorityWatchlistEntry): DiscoveryCoin {
   };
 }
 
-/** Ranking score 0..100: trend quality 30 + closeness to the pullback 35 + liquidity/discovery 25 + RSI reset 10. */
+/** Ranking score 0..100: trend 30 + pullback proximity 30 + market activity 15 + discovery/liquidity 15 + RSI reset 10. */
 function rankScore(coin: DiscoveryCoin, q4: number, q1: number, distAtr: number, pullbackOk: boolean, rsiOk: boolean): number {
   const trend = ((q4 + q1) / 2) * 30;
-  const prox = pullbackOk ? 35 : 35 * Math.max(0, 1 - distAtr / 4);
-  const liq = Math.min(25, coin.discovery_score * 0.25);
-  return Math.round(Math.min(100, trend + prox + liq + (rsiOk ? 10 : 0)) * 10) / 10;
+  const prox = pullbackOk ? 30 : 30 * Math.max(0, 1 - distAtr / 4);
+  const activity = Math.min(15, Math.abs(coin.change_pct) / 8 * 15);
+  const discovery = Math.min(15, coin.discovery_score * 0.15);
+  return Math.round(Math.min(100, trend + prox + activity + discovery + (rsiOk ? 10 : 0)) * 10) / 10;
 }
 
 /**
@@ -2030,20 +2057,18 @@ export async function evaluateCoin(
   if (c4.length < BARS_NEEDED["4h"] || hasGap(c4, _INTERVAL_MS["4h"])) return invalid("missing 4H candles", "data", 0.1);
   const b4 = marketBias4h(c4);
   coin.bias_4h = b4.bias;
-  if (b4.bias === "NEUTRAL") {
-    coin.setup_bias = "NEUTRAL";
-    coin.trend_1h = "NEUTRAL";
-    return invalid(b4.reason || "4H trend unclear", "trend_4h", 0.15);
-  }
-  const dir: Dir = b4.bias;
-  coin.setup_bias = dir;
 
-  // 1H: trend confirmation
+  // 1H: trend confirmation. A neutral 4H is not an automatic rejection when 1H is
+  // clearly aligned; the 15M structure and 5M breakout still have to confirm it.
   const c1 = await closedCandles(sym, "1h", FETCH_LIMIT["1h"]);
   if (c1.length < BARS_NEEDED["1h"] || hasGap(c1, _INTERVAL_MS["1h"])) return invalid("missing 1H candles", "data", 0.1);
   const t1 = trendBias1h(c1);
   coin.trend_1h = t1.bias;
-  if (t1.bias !== dir) return invalid(`1H does not confirm ${dir}`, "trend_1h", 0.25);
+  if (t1.bias === "NEUTRAL") return invalid("1H trend not confirmed", "trend_1h", 0.2);
+  const dir: Dir = b4.bias === "NEUTRAL" ? t1.bias : b4.bias;
+  if (b4.bias !== "NEUTRAL" && t1.bias !== dir) return invalid(`1H does not confirm ${dir}`, "trend_1h", 0.25);
+  if (b4.bias === "NEUTRAL" && t1.strength < 0.35) return invalid("4H neutral and 1H trend too weak", "trend_4h", 0.2);
+  coin.setup_bias = dir;
 
   const frPct = (ctx.funding.get(sym) ?? coin.funding_rate_pct / 100) * 100;
   coin.funding_rate_pct = Math.round(frPct * 10000) / 10000;
@@ -2302,40 +2327,35 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
 
     const ctx: EvalCtx = { funding: await _fundingMap(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
 
-    // Stage 3: evaluate the shortlist with the full strategy on every 5M close
+    // Stage 3: evaluate every coin in the discovered pool on each closed 5M bar.
+    // The 30-item watchlist is a display/priority shortlist, never a hard scan boundary.
     const keptItems: PriorityWatchlistEntry[] = [];
     const removedReasons = new Map<string, string>();
     const confirmedCandidates: Array<{ cand: SignalRecord; barTs: number }> = [];
-    const ttlMs = Math.max(15, Number(S.opportunity_ttl_min || 120)) * 60_000;
-
     const batchSize = 5;
-    const itemsToMonitor = [...WATCHLIST_STATE.items];
+    const previousItems = new Map(WATCHLIST_STATE.items.map((item) => [item.symbol, item]));
+    const itemsToMonitor = DISCOVERY_STATE.pool.map((coin, idx) =>
+      _toPriorityEntry(coin, idx + 1, previousItems.get(coin.symbol), idx + 1, barTs, "full-pool 5M scan")
+    );
     for (let i = 0; i < itemsToMonitor.length; i += batchSize) {
       const batch = itemsToMonitor.slice(i, i + batchSize);
       const results = await Promise.all(
         batch.map(async (item) => {
-          if (nowMs() - item.added_ts > ttlMs) {
-            return { item, outcome: null as EvalOutcome | null, expired: true };
-          }
           const poolCoin = DISCOVERY_STATE.pool.find((p) => p.symbol === item.symbol) || _entryToCoin(item);
           try {
             const outcome = await evaluateCoin(poolCoin, S, "full", ctx, rejected);
-            return { item, outcome, expired: false };
+            return { item, outcome };
           } catch (e) {
             rejected.error += 1;
             const msg = e instanceof Error ? e.message : String(e);
             log.debug("[MONITOR]", item.symbol, msg);
             recordDiagnostic("scanner", "warn", msg, item.symbol);
-            return { item, outcome: null, expired: false };
+            return { item, outcome: null };
           }
         })
       );
 
       for (const res of results) {
-        if (res.expired) {
-          removedReasons.set(res.item.symbol, "opportunity expired");
-          continue;
-        }
         if (!res.outcome) {
           // Binance/network error: keep the coin and retry on the next cycle
           keptItems.push(res.item);
@@ -2356,11 +2376,12 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       }
     }
 
-    WATCHLIST_STATE.items = keptItems;
+    keptItems.sort((a, b) => b.opportunity_score - a.opportunity_score || b.discovery_score - a.discovery_score);
+    WATCHLIST_STATE.items = keptItems.slice(0, _topN(S)).map((item, idx) => ({ ...item, rank: idx + 1 }));
     WATCHLIST_STATE.last_5m_bar_ts = barTs;
     WATCHLIST_STATE.ts = nowMs();
 
-    // Stage 4: replace invalid/expired coins from the pool right away
+    // Stage 4: replace invalid coins from the pool right away
     await replaceInvalidPriorityItems(removedReasons, S, ctx, barTs);
 
     // Stage 5: signals - only after 5M confirmation, best score first, max active signals, no duplicates
