@@ -208,6 +208,12 @@
   button.save.danger{pointer-events:auto;color:#fff;background:linear-gradient(135deg,#ff5d73,#d93a52);border-color:transparent;}
   button.save.dirty{color:#fff;background:linear-gradient(135deg,#2f7bff,#1fa5ff);border-color:transparent;box-shadow:0 10px 28px rgba(47,123,255,.5);}
 
+  .set-note{color:var(--dim);font-size:12.5px;margin:0 0 4px;}
+  .set-sub{margin:16px 0 2px;padding-top:2px;font-size:10.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--blue2);}
+  .set-note + .set-sub{margin-top:8px;} .card-b > .set-sub:first-child{margin-top:4px;}
+  .row label small{margin-top:2px;line-height:1.3;max-width:230px;}
+  input[type=number]{width:104px;}
+
   /* users */
   .urow{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid rgba(38,67,131,.4);}
   .urow:last-child{border-bottom:0;} .av{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:800;
@@ -258,30 +264,6 @@
   .skel{height:120px;border-radius:var(--r);margin-bottom:14px;background:linear-gradient(90deg,var(--card),var(--card2),var(--card));background-size:200% 100%;animation:sk 1.2s infinite;}
   @keyframes sk{to{background-position:-200% 0}}
 
-  /* radar & diagnostics */
-  .seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:rgba(4,9,22,.55);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:10px;}
-  .seg button{border:0;background:transparent;color:var(--sub);font-weight:700;font-size:12.5px;padding:8px 10px;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;}
-  .seg button.on{background:linear-gradient(135deg,#2f7bff,#1fa5ff);color:#fff;box-shadow:0 4px 12px rgba(47,123,255,.35);}
-  .w-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:9px;}
-  .w-metrics div{background:rgba(12,26,56,.65);border:1px solid var(--line);border-radius:10px;padding:5px 7px;min-width:0;}
-  .w-metrics span{display:block;font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .w-metrics b{display:block;font-size:12px;font-variant-numeric:tabular-nums;margin-top:1px;white-space:nowrap;}
-  .r-mini{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid rgba(38,67,131,.38);}
-  .r-mini:last-child{border-bottom:0;}
-  .r-mini .l{min-width:0;flex:1;} .r-mini .l b{font-size:14px;} .r-mini .l small{display:block;color:var(--dim);font-size:11.5px;}
-  .r-mini .r{text-align:right;flex:none;font-variant-numeric:tabular-nums;}
-  .diag-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 12px;}
-  .diag-item{display:flex;align-items:flex-start;gap:9px;padding:9px 11px;border-radius:12px;background:rgba(4,9,22,.45);border:1px solid var(--line);font-size:12.5px;}
-  .diag-item .dot{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none;}
-  .diag-item .dot.ok{background:var(--green);} .diag-item .dot.bad{background:var(--red);}
-  .diag-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:8px 0 12px;}
-  .diag-grid div{background:rgba(4,9,22,.45);border:1px solid var(--line);border-radius:11px;padding:7px 8px;min-width:0;}
-  .diag-grid span{display:block;font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-  .diag-grid b{display:block;font-size:13.5px;margin-top:2px;font-variant-numeric:tabular-nums;}
-  .diag-ev{max-height:170px;overflow-y:auto;font-size:11.5px;color:var(--sub);background:rgba(4,9,22,.5);border:1px solid var(--line);border-radius:12px;padding:8px 10px;}
-  .diag-ev div{padding:4px 0;border-bottom:1px solid rgba(38,67,131,.3);}
-  .diag-ev div:last-child{border-bottom:0;}
-
   /* bottom nav */
   nav{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;justify-content:space-around;gap:2px;
       padding:8px 10px calc(10px + env(safe-area-inset-bottom));background:rgba(5,11,31,.88);backdrop-filter:blur(14px);
@@ -326,7 +308,7 @@
 
 <header>
   <div class="logo"><svg class="i"><use href="#i-zap"/></svg></div>
-  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures scanner</div></div>
+  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures scalping scanner</div></div>
 </header>
 <div class="chips" id="chips"></div>
 <main id="main"><div class="skel"></div><div class="skel"></div></main>
@@ -345,7 +327,7 @@
 const tg = window.Telegram ? window.Telegram.WebApp : null;
 if (tg) { try { tg.ready(); tg.expand(); tg.setHeaderColor && tg.setHeaderColor('#050b1f'); tg.setBackgroundColor && tg.setBackgroundColor('#040916'); } catch(e){} }
 const INIT_DATA = tg ? tg.initData : "";
-let STATE = {me:null, status:null, signals:[], watchlist:[], diagnostics:null, stats:null, btc:null, settings:null, users:null, isAdmin:false, lastError:null};
+let STATE = {me:null, status:null, signals:[], watchlist:[], stats:null, btc:null, settings:null, users:null, isAdmin:false, lastError:null};
 let dirty = {};
 let badFields = new Set();
 let VIEW = 'home', WL_Q = '', WL_CAT = 'All';
@@ -357,7 +339,6 @@ const $ = s => document.querySelector(s);
 const ic = (n, c='') => `<svg class="i ${c}"><use href="#i-${n}"/></svg>`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sym = s => String(s).replace(/USDT$/, '');
-const fmtSetup = s => String(s || '') === 'EMA_PULLBACK' ? 'Pullback' : String(s || '').replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
 
 async function api(path, opts={}) {
   const url = path.startsWith('/') ? '.' + path : path;
@@ -546,8 +527,8 @@ function updateCountdown() {
   const s = STATE.status;
   if (!s) return;
   const cd = scanCountdownText(s);
-  const poolTxt = s.discovery_count ? ` · ${s.watchlist_count}/${s.discovery_count}` : ` · ${s.watchlist_count}`;
-  $('#subtitle').textContent = s.open_count + '/' + s.max_active_signals + ' active' + poolTxt + (cd ? ' · ' + cd : '');
+  const poolTxt = s.discovery_count ? ` · ${s.watchlist_count}/${s.discovery_count} priority` : ` · ${s.watchlist_count} coins`;
+  $('#subtitle').textContent = s.open_count + '/' + s.max_active_signals + ' active signals' + poolTxt + (cd ? ' · ' + cd : '');
 }
 
 function renderHeader() {
@@ -629,13 +610,13 @@ function renderHome() {
   const bs = Object.entries(s.by_setup || {});
   if (bs.length) {
     h += `<div class="card"><div class="card-h"><span class="ic violet">${ic('target')}</span>Performance by setup</div>` + bs.map(([k, v]) => {
-      const nm = fmtSetup(k);
+      const nm = k.replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
       const spnl = Number(v.pnl_pct ?? 0);
       return `<div class="row"><label>${esc(nm)}<small style="display:block;color:var(--dim);font-size:11.5px">${v.closed} closed · win ${v.win_rate ?? '—'}%</small></label>
         <b class="${spnl>=0?'pos':'neg'}">${pct(spnl)}</b></div>`; }).join('') + `</div>`;
   }
-  h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length} / ${(STATE.status && STATE.status.max_active_signals) || 3}</span></div>`;
-  h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>Waiting for a valid setup (score ≥ ${(STATE.status && STATE.status.min_score) || 80}).</small></div>`;
+  h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
+  h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
   return h + `</div>`;
 }
 
@@ -669,7 +650,7 @@ function sigCard(s) {
       : `<span class="pill mute">${esc(s.status)}</span>`)
     : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
   const tag = s.exec_error ? `<span class="tg warn">PAPER</span>` : (s.auto_trade ? `<span class="tg">AUTO</span>` : '');
-  const setup = fmtSetup(s.setup);
+  const setup = String(s.setup||'').replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
   const scoreVal = Math.max(0, Math.min(100, Number(s.score) || 0));
   const execErr = s.exec_error ? `<div class="sig-err" onclick="this.classList.toggle('open')">${esc(s.exec_error)}</div>` : '';
   const E = Number(s.entry), SL = Number(s.sl), TP = Number(s.tp);
@@ -699,7 +680,7 @@ function renderSignals() {
 /* watchlist: shell is rendered once so the search box keeps focus while prices refresh */
 function renderWatchlistShell() {
   const cats = ['All','Major','Altcoin','Meme','AI'];
-  return `<div class="card"><div class="card-h"><span class="ic">${ic('eye')}</span>Watchlist<span class="right" id="wlCount"></span></div>
+  return `<div class="card"><div class="card-h"><span class="ic">${ic('eye')}</span>Priority Watchlist<span class="right" id="wlCount"></span></div>
     <div class="search">${ic('search')}<input id="wlQ" placeholder="Search coin…" value="${esc(WL_Q)}" autocomplete="off"></div>
     <div class="filters">${cats.map(c=>`<div class="f ${c===WL_CAT?'on':''}" data-cat="${c}">${c}</div>`).join('')}</div>
     <div id="wlList"></div></div>`;
@@ -715,8 +696,9 @@ function wireWatchlist() {
 function updateWatchlist() {
   const list = $('#wlList'); if (!list) return;
   const rows = STATE.watchlist.filter(w => (WL_CAT==='All' || (w.category||'Altcoin')===WL_CAT) && (!WL_Q || w.symbol.includes(WL_Q)));
-  $('#wlCount').textContent = rows.length + ' coins';
-  if (!rows.length) { list.innerHTML = `<div class="empty">${ic('search')}${STATE.watchlist.length?'No coin matches.':'Watchlist is loading…'}</div>`; return; }
+  const poolN = STATE.status && STATE.status.discovery_count ? ` · ${STATE.status.discovery_count} pool` : '';
+  $('#wlCount').textContent = rows.length + ' priority' + poolN;
+  if (!rows.length) { list.innerHTML = `<div class="empty">${ic('search')}${STATE.watchlist.length?'No coin matches.':'Watchlist is discovering top opportunities…'}</div>`; return; }
   list.innerHTML = rows.map(w => {
     const bias = w.setup_bias && w.setup_bias !== 'NEUTRAL' ? w.setup_bias : ((w.change_pct>=0)?'LONG':'SHORT');
     const buy = bias === 'LONG';
@@ -726,7 +708,7 @@ function updateWatchlist() {
     const st = w.setup_state || 'BUILDING';
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
     const hasSetup = w.setup_type && w.setup_type !== 'NONE';
-    const setup = hasSetup ? fmtSetup(w.setup_type) : '';
+    const setup = hasSetup ? String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase()) : '';
     const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
     const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
     const entry = Number(w.entry_level);
@@ -752,37 +734,44 @@ function updateWatchlist() {
 
 /* settings */
 const GROUPS = [
-  ['shield','red','Bot control','Admin switches. Users auto-trade OFF stops copying signals for every user (open trades keep their SL/TP).', [
-    ['toggle','Users auto-trade (master switch)','users_auto_trade_enabled']]],
-  ['grid','blue','Coin categories','Choose which groups the scanner can include.', [
-    ['toggle','Major coins','enable_major'],['toggle','Altcoins','enable_altcoin'],
-    ['toggle','Meme coins','enable_meme'],['toggle','AI coins','enable_ai']]],
-  ['act','cyan','Smart Coin Scanner','', [
-    ['float','Discovery interval (hours)','discovery_interval_hours'],['int','Discovery pool size (Top N)','discovery_pool_size'],
-    ['int','Shortlist size (Best N)','priority_watchlist_size'],['int','Re-eval interval (min)','reeval_interval_min'],
-    ['int','Opportunity expiry (min)','opportunity_ttl_min'],['int','Max active signals','max_active_signals'],
-    ['toggle','Prevent duplicate & same-pullback signals','prevent_duplicate_signals'],
-    ['float','Min 24h volume (USDT)','min_volume_usdt'],['float','Max spread %','max_spread_pct'],
-    ['int','Cooldown after close (min)','cooldown_minutes']]],
-  ['target','violet','Pullback Strategy','', [
-    ['float','Min Signal Score (0-100)','min_score'],['float','Min Risk/Reward (1:N)','min_rr'],
-    ['float','15M pullback tolerance (× ATR)','pullback_tol_atr'],['float','SL × ATR','sl_atr_mult'],
-    ['float','Min stop distance %','min_sl_pct'],['float','Max stop distance %','max_sl_pct'],
-    ['float','Min 5M volume (× SMA 20)','volume_mult_min'],['toggle','BTC 4H alignment filter','use_btc_filter'],
-    ['float','Max funding rate %','max_funding_rate_pct'],
-    ['float','RSI long min','rsi_long_min'],['float','RSI long max','rsi_long_max'],
-    ['float','RSI short min','rsi_short_min'],['float','RSI short max','rsi_short_max'],
-    ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m']]],
-  ['sliders','blue','Shared Indicators','', [
-    ['int','EMA fast (9)','ema_fast'],['int','EMA pullback (21)','ema_pullback'],['int','EMA slow (50)','ema_slow'],
-    ['int','RSI period (14)','rsi_period'],['int','ATR period (14)','atr_period'],['int','Volume SMA period (20)','volume_sma_period']]],
-  ['shield','amber','Risk & auto-trade','Margin sizing: position = margin × leverage. Turn it off to size by risk at the stop.', [
+  ['shield','red','Bot control','Master switches for the whole bot.', [
+    ['scan','Scanning','','Off = no new signals for anyone'],
+    ['toggle','Users auto-trade','users_auto_trade_enabled','Off stops copying signals for all users. Open trades keep their SL/TP.'],
+    ['toggle','Require approval for new users','require_approval']]],
+  ['act','cyan','Market scanner','Which coins are scanned and how often.', [
+    ['sub','Coin categories'],
+    ['toggle','Major','enable_major'],['toggle','Altcoins','enable_altcoin'],['toggle','Meme','enable_meme'],['toggle','AI','enable_ai'],
+    ['sub','Discovery & watchlist'],
+    ['float','Discovery every (hours)','discovery_interval_hours'],['int','Top coins scanned (pool)','discovery_pool_size'],
+    ['int','Shortlist size','priority_watchlist_size'],['int','Re-evaluate every (min)','reeval_interval_min'],
+    ['int','Opportunity expiry (min)','opportunity_ttl_min'],
+    ['sub','Liquidity filters'],
+    ['float','Min 24h volume (USDT)','min_volume_usdt'],['float','Max spread %','max_spread_pct']]],
+  ['target','violet','Strategy · EMA Pullback','EMA 9/21/50 · 4H direction → 1H trend → 15M pullback → 5M confirmation. Signals only after a 5M candle close.', [
+    ['sub','Signal quality'],
+    ['float','Min score (0–100)','min_score'],['float','Min risk/reward','min_rr'],
+    ['int','Max active signals','max_active_signals'],['int','Cooldown after close (min)','cooldown_minutes'],
+    ['sub','15M pullback'],
+    ['int','Pullback window (15m candles)','pullback_lookback'],['float','Pullback zone (× ATR)','pullback_tol_atr','Distance from EMA21 that counts as a touch'],
+    ['float','RSI long max','rsi_long_max'],['float','RSI short min','rsi_short_min'],
+    ['sub','5M confirmation'],
+    ['float','Min volume × SMA20','volume_mult_min'],
+    ['sub','Market filters'],
+    ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
+    ['sub','Stop-loss'],
+    ['float','SL buffer beyond structure (× ATR)','sl_atr_mult'],['float','Max stop distance %','max_sl_pct']]],
+  ['bolt2','amber','Risk & auto-trade','Position = margin × leverage. Turn margin sizing off to size by risk at the stop.', [
+    ['sub','Position sizing'],
     ['int','Leverage','leverage'],['toggle','Size by fixed margin','sizing_by_margin'],
-    ['float','Margin per trade (USDT)','margin_usdt'],['float','Risk per trade (if margin sizing off)','risk_usdt'],
-    ['int','Max open positions','max_open_positions'],['float','Daily loss limit (USDT, 0=off)','daily_loss_limit_usdt'],
-    ['toggle','SL/TP trigger on last price (chart wicks)','trigger_on_last_price'],
-    ['toggle','Auto-trade enabled','auto_trade_enabled'],['toggle','Use testnet','testnet']]],
-  ['users','green','Access','', [['toggle','Require admin approval for new users','require_approval']]],
+    ['float','Margin per trade (USDT)','margin_usdt'],['float','Risk per trade (USDT)','risk_usdt','Used when margin sizing is off'],
+    ['sub','Limits'],
+    ['int','Max open positions','max_open_positions'],['float','Daily loss limit (USDT)','daily_loss_limit_usdt','0 = off'],
+    ['sub','Execution'],
+    ['toggle','Auto-trade','auto_trade_enabled'],['toggle','Use testnet','testnet'],
+    ['toggle','Trigger SL/TP on last price','trigger_on_last_price','Catches chart wicks'],
+    ['test','Binance connection','','Checks keys, mode, position mode and balance']]],
+  ['x','red','Danger zone','', [
+    ['reset','Delete signals data','','Removes all signals, history and stats. Open auto-trade positions are kept.']]],
 ];
 
 async function renderSettings(m) {
@@ -796,94 +785,29 @@ async function renderSettings(m) {
       return;
     }
   }
+  if (!renderSettings._init) { renderSettings._init = 1; SET_OPEN.add('Bot control'); }
   const s = STATE.settings; let h = '';
   for (const [icon, color, title, note, fields] of GROUPS) {
-    h += `<div class="card col ${SET_OPEN.has(title)?'open':''}" data-sec="${esc(title)}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}<span class="chev">${ic('chev')}</span></div><div class="card-b">` + (note?`<div class="muted" style="color:var(--dim);font-size:12.5px;margin:0 0 6px">${esc(note)}</div>`:'');
-    for (const [type, label, key] of fields) {
-      const val = s[key] ?? '';
-      h += type === 'toggle'
-        ? `<div class="row"><label>${esc(label)}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`
-        : `<div class="row"><label>${esc(label)}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(val)}"></div>`;
+    h += `<div class="card col ${SET_OPEN.has(title)?'open':''}" data-sec="${esc(title)}"><div class="card-h"><span class="ic ${color}">${ic(icon)}</span>${esc(title)}<span class="chev">${ic('chev')}</span></div><div class="card-b">` + (note?`<div class="set-note">${esc(note)}</div>`:'');
+    for (const [type, label, key, hint] of fields) {
+      const small = hint ? `<small>${esc(hint)}</small>` : '';
+      if (type === 'sub') h += `<div class="set-sub">${esc(label)}</div>`;
+      else if (type === 'scan') h += `<div class="row"><label>${esc(label)}${small}</label><div class="toggle ${STATE.status && STATE.status.scanning ? 'on' : ''}" id="tgScan"><i></i></div></div>`;
+      else if (type === 'test') h += `<div class="row"><label>${esc(label)}${small}</label><button class="save dirty" id="btnTest" style="width:auto;padding:9px 18px;pointer-events:auto">Test</button></div>`;
+      else if (type === 'reset') h += `<div class="row"><label>${esc(label)}${small}</label><button class="save danger" id="btnReset" style="width:auto;padding:9px 18px">Delete</button></div>`;
+      else if (type === 'toggle') h += `<div class="row"><label>${esc(label)}${small}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`;
+      else h += `<div class="row"><label>${esc(label)}${small}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(s[key] ?? '')}"></div>`;
     }
     h += '</div></div>';
   }
-  h += `<div class="card col ${SET_OPEN.has('Scanner')?'open':''}" data-sec="Scanner"><div class="card-h"><span class="ic green">${ic('act')}</span>Scanner (bot on/off)<span class="chev">${ic('chev')}</span></div><div class="card-b">
-    <div class="row"><label>Scanning<small>Off = no new signals for anyone</small></label><div class="toggle ${STATE.status && STATE.status.scanning ? 'on' : ''}" id="tgScan"><i></i></div></div>
-    <div class="row"><label>Manual 5m scan<small>Re-evaluate Top 100 pool, Top 30 shortlist &amp; 5m closed entries now</small></label><button class="save dirty" id="btnScanNow" style="width:auto;padding:9px 16px;pointer-events:auto">Scan now</button></div>
-  </div></div>`;
-  h += `<div class="card col ${SET_OPEN.has('Scanner Diagnostics')?'open':''}" data-sec="Scanner Diagnostics"><div class="card-h"><span class="ic violet">${ic('target')}</span>Scanner Diagnostics<span class="chev">${ic('chev')}</span></div><div class="card-b">
-    <div id="diagBox"><div class="empty" style="padding:12px">Tap Refresh or Run Live Probe to inspect scanner funnel, API cache, and config health.</div></div>
-    <div style="display:flex;gap:8px;margin-top:8px">
-      <button class="save dirty" id="btnDiag" style="flex:1;padding:10px;pointer-events:auto">Refresh Diagnostics</button>
-      <button class="save dirty" id="btnProbe" style="flex:1;padding:10px;pointer-events:auto">Run Live Probe</button>
-    </div>
-  </div></div>`;
-  h += `<div class="card col ${SET_OPEN.has('Binance connection')?'open':''}" data-sec="Binance connection"><div class="card-h"><span class="ic cyan">${ic('bolt2')}</span>Binance connection<span class="chev">${ic('chev')}</span></div><div class="card-b">
-    <div class="row"><label>Test API keys<small>Checks keys, mode, position mode and balance</small></label>
-    <button class="save dirty" id="btnTest" style="width:auto;padding:10px 18px;pointer-events:auto">Test</button></div></div></div>
-    <div class="card col ${SET_OPEN.has('Data')?'open':''}" data-sec="Data"><div class="card-h"><span class="ic red">${ic('x')}</span>Data<span class="chev">${ic('chev')}</span></div><div class="card-b">
-    <div class="row"><label>Delete signals data<small>Removes all signals, history and stats. Open auto-trade positions are kept.</small></label>
-    <button class="save danger" id="btnReset" style="width:auto;padding:10px 18px">Delete</button></div></div></div>`;
   m.innerHTML = h + '<div style="height:70px"></div>';
   $('#savebar').style.display = '';
   wireSettings(); markDirty();
-  const renderDiag = (d) => {
-    const box = $('#diagBox'); if (!box || !d) return;
-    const checks = (d.checks || []).map(c => `<div class="diag-item"><i class="dot ${c.ok?'ok':'bad'}"></i><div><b>${esc(c.name)}</b><div style="color:var(--sub)">${esc(c.detail)}</div></div></div>`).join('');
-    const ss = d.scan_stats || {};
-    const rej = ss.rejected || {};
-    const ap = d.api || {};
-    const trendRej = (rej.dir_4h ?? 0) + (rej.trend_1h ?? 0);
-    const entryRej = (rej.confirm_5m ?? 0) + (rej.volume_confirm ?? 0) + (rej.low_score ?? 0) + (rej.duplicate ?? 0);
-    const funnel = ss.ts ? `<div class="diag-grid">
-      <div><span>Pool (100)</span><b>${ss.discovery_pool_count ?? 0}</b></div>
-      <div><span>Shortlist (30)</span><b>${ss.shortlist_count ?? 0}</b></div>
-      <div><span>Opened</span><b>${ss.signals_opened ?? 0}</b></div>
-      <div><span>4H/1H Rej</span><b>${trendRej}</b></div>
-      <div><span>15M PB Rej</span><b>${rej.pullback_15m ?? 0}</b></div>
-      <div><span>5M/Score/Dup</span><b>${entryRej}</b></div>
-    </div>` : '';
-    const apiGrid = `<div class="diag-grid">
-      <div><span>API Reqs</span><b>${ap.requests ?? 0}</b></div>
-      <div><span>Cache Hits</span><b>${ap.cache_hits ?? 0}</b></div>
-      <div><span>1m Weight</span><b>${ap.used_weight_1m ?? 0}</b></div>
-      <div><span>Avg ms</span><b>${ap.avg_latency_ms ?? 0}</b></div>
-      <div><span>Retries</span><b>${ap.retries ?? 0}</b></div>
-      <div><span>429s</span><b>${ap.rate_limits ?? 0}</b></div>
-    </div>`;
-    const evs = (d.events || []).slice(0, 6).map(e => `<div>[${esc(e.category)}] ${e.symbol ? esc(e.symbol) + ': ' : ''}${esc(e.message)}</div>`).join('');
-    box.innerHTML = `<div class="diag-list">${checks}</div>${funnel}${apiGrid}${evs ? `<div class="diag-ev">${evs}</div>` : ''}`;
-  };
-  const fetchDiag = async (probe) => {
-    try {
-      const d = await api('/api/diagnostics' + (probe ? '?probe=1' : ''));
-      STATE.diagnostics = d;
-      renderDiag(d);
-    } catch (e) { toast('Diagnostics failed: ' + (e?.message || 'error')); }
-  };
-  if (STATE.diagnostics) renderDiag(STATE.diagnostics);
-  else if (SET_OPEN.has('Scanner Diagnostics')) void fetchDiag(false);
-
   document.querySelectorAll('.card.col .card-h').forEach(hd => hd.addEventListener('click', () => {
     const c = hd.parentElement, k = c.dataset.sec;
     c.classList.toggle('open');
-    if (c.classList.contains('open')) {
-      SET_OPEN.add(k);
-      if (k === 'Scanner Diagnostics' && !STATE.diagnostics) void fetchDiag(false);
-    } else SET_OPEN.delete(k);
+    if (c.classList.contains('open')) SET_OPEN.add(k); else SET_OPEN.delete(k);
   }));
-  $('#btnDiag').addEventListener('click', () => { toast('Refreshing diagnostics…', 1500); void fetchDiag(false); });
-  $('#btnProbe').addEventListener('click', () => { toast('Running live Binance probe…', 4000); void fetchDiag(true); });
-  $('#btnScanNow').addEventListener('click', async () => {
-    toast('Running Pullback scan…', 8000);
-    try {
-      const r = await api('/api/scan', {method:'POST', body:'{}'});
-      const st = r.scan_stats || {};
-      toast(`Scan complete · ${st.candidates_found ?? 0} candidates · ${st.signals_opened ?? 0} opened`, 3500);
-      loadAll();
-      if (SET_OPEN.has('Scanner Diagnostics')) void fetchDiag(false);
-    } catch (e) { toast('Scan failed: ' + (e?.message || 'error')); }
-  });
   $('#btnReset').addEventListener('click', () => {
     const msg = 'Delete ALL signals data and stats? This cannot be undone.';
     const run = async () => {
