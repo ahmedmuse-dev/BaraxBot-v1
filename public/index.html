@@ -164,28 +164,29 @@
   .wrow.long::before{background:var(--green);} .wrow.short::before{background:var(--red);}
   .wrow.hot{border-color:rgba(182,242,60,.55);box-shadow:0 0 0 1px rgba(182,242,60,.18),0 8px 22px rgba(182,242,60,.14);}
   .wrow .w-h{display:flex;align-items:center;gap:10px;}
-  .wrow .nm{min-width:0;flex:1;}
-  .wrow .nm b{display:block;font-size:clamp(15px,4.2vw,17px);font-weight:800;letter-spacing:.2px;line-height:1.15;}
-  .wrow .nm small{display:flex;align-items:center;gap:8px;margin-top:4px;}
-  .wrow .cat{font-size:10.5px;font-weight:700;color:var(--sub);background:rgba(157,176,143,.12);padding:2px 8px;border-radius:99px;letter-spacing:.03em;}
+  .wrow .nm{display:flex;align-items:center;gap:8px;min-width:0;flex:1;}
+  .wrow .nm b{font-size:clamp(15px,4.2vw,17px);font-weight:800;letter-spacing:.2px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+  .wrow .nm .pill{padding:3px 8px;font-size:10.5px;flex:none;}
   .wrow .px{margin-left:auto;text-align:right;flex:none;}
   .wrow .px b{display:block;font-size:clamp(15px,4.2vw,17px);font-variant-numeric:tabular-nums;}
-  .wrow .px small{display:block;margin-top:1px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;}
-  .wrow .w-tags{margin-top:11px;flex-wrap:nowrap;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
-  .wrow .w-tags .pill{padding:3px 8px;font-size:10.5px;}
-  .wrow .setup{font-size:12px;font-weight:700;color:var(--sub);}
-  .wrow .sc{display:flex;align-items:baseline;gap:4px;font-size:11px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;}
-  .wrow .sc b{font-size:14px;letter-spacing:0;font-variant-numeric:tabular-nums;}
+  .wrow .w-s{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;font-size:12px;font-weight:600;color:var(--dim);}
+  .wrow .w-s .l{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .wrow .w-s .l .setup{color:var(--sub);font-weight:700;}
+  .wrow .w-s .r{flex:none;font-weight:700;font-variant-numeric:tabular-nums;}
+  .wrow .sc b{font-variant-numeric:tabular-nums;font-weight:800;}
   .wrow .sc b.hi{color:var(--green);} .wrow .sc b.mid{color:var(--blue2);} .wrow .sc b.lo{color:var(--amber);}
-  .radar{margin-top:10px;}
-  .radar .rl{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--sub);font-weight:600;margin-bottom:5px;font-variant-numeric:tabular-nums;}
-  .radar .rl b{color:var(--blue2);font-weight:800;} .radar .rl em{font-style:normal;color:var(--dim);}
+  .radar{margin-top:10px;padding-top:10px;border-top:1px solid rgba(46,70,39,.45);}
+  .radar .rl{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--sub);font-weight:600;margin-bottom:7px;font-variant-numeric:tabular-nums;}
+  .radar .rl .lft{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .radar .rl .pill{padding:3px 8px;font-size:10px;flex:none;}
+  .radar .rl b{color:var(--blue2);font-weight:800;} .radar .rl em{font-style:normal;color:var(--dim);margin-left:4px;}
   .radar .rl em.near{color:var(--amber);font-weight:800;}
   .radar .rb{height:6px;border-radius:99px;background:var(--line);overflow:hidden;}
   .radar .rb i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#8FDC1F,#C6F75F);transition:width .5s;}
   .radar .rb i.near{background:linear-gradient(90deg,#d98a1f,var(--amber));}
   .radar .rb i.go{background:linear-gradient(90deg,#22c55e,var(--green));}
-  .wrow .wait{margin-top:8px;font-size:12px;color:var(--dim);display:flex;justify-content:space-between;gap:8px;}
+  .wrow .wait{margin-top:10px;padding-top:10px;border-top:1px solid rgba(46,70,39,.45);font-size:12px;color:var(--dim);display:flex;justify-content:space-between;align-items:center;gap:8px;}
+  .wrow .wait .pill{padding:3px 8px;font-size:10px;}
   .flash-up{animation:fu .9s;} .flash-dn{animation:fd .9s;}
   @keyframes fu{0%{color:var(--green);text-shadow:0 0 12px rgba(74,222,128,.7)}100%{color:inherit}}
   @keyframes fd{0%{color:var(--red);text-shadow:0 0 12px rgba(255,93,115,.7)}100%{color:inherit}}
@@ -528,8 +529,7 @@ function updateCountdown() {
   const s = STATE.status;
   if (!s) return;
   const cd = scanCountdownText(s);
-  const poolTxt = s.discovery_count ? ` · ${s.watchlist_count} priority · ${s.discovery_count} scanned` : ` · ${s.watchlist_count} coins`;
-  $('#subtitle').textContent = s.open_count + '/' + s.max_active_signals + ' active signals' + poolTxt + (cd ? ' · ' + cd : '');
+  $('#subtitle').textContent = cd || 'Binance Futures scalping scanner';
 }
 
 function renderHeader() {
@@ -720,15 +720,19 @@ function updateWatchlist() {
     const prox = away === null ? 0 : Math.max(4, Math.min(100, 100 - away / 2 * 100));
     const chg = Number(w.change_pct) || 0;
     const hot = st === 'READY' || st === 'SIGNALED' || near;
+    const statePill = `<span class="pill ${stCls}">${esc(stateLabel)}</span>`;
     const radar = hasEntry
-      ? `<div class="radar"><div class="rl"><span>Entry <b>${price(entry)}</b></span><em class="${near?'near':''}">${away.toFixed(2)}% away</em></div>
+      ? `<div class="radar"><div class="rl"><span class="lft">Entry <b>${price(entry)}</b><em class="${near?'near':''}">· ${away.toFixed(2)}% away</em></span>${statePill}</div>
            <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
-      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : 'No setup yet'}</span><span>Vol $${money(w.volume_usdt)}</span></div>`;
+      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : 'No setup yet'}</span>${statePill}</div>`;
+    const info = hasSetup
+      ? `<span class="setup">${esc(setup)}</span> · <span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>`
+      : `<span class="setup">${esc(w.category||'Altcoin')}</span> · Vol $${money(w.volume_usdt)}`;
     return `<div class="wrow ${hasSetup ? (buy?'long':'short') : ''} ${hot?'hot':''}">
       <div class="w-h">
-        <div class="nm"><b>${esc(sym(w.symbol))}</b><small><span class="cat">${esc(w.category||'Altcoin')}</span>${hasSetup ? `<span class="sc">Opportunity <b class="${scCls}">${score.toFixed(0)}</b></span>` : ''}</small></div>
-        <div class="px"><b class="${fl}">$${price(lp)}</b><small class="${chg>=0?'pos':'neg'}">${pct(chg)} 24h</small></div></div>
-      <div class="w-tags">${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span><span class="setup">${esc(setup)}${w.volume_ratio != null && Number.isFinite(Number(w.volume_ratio)) ? ` · Vol ${Number(w.volume_ratio).toFixed(2)}×` : ''}</span>` : ''}<span class="pill ${stCls}" style="margin-left:auto">${esc(stateLabel)}</span></div>
+        <div class="nm"><b>${esc(sym(w.symbol))}</b>${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span>` : ''}</div>
+        <div class="px"><b class="${fl}">$${price(lp)}</b></div></div>
+      <div class="w-s"><span class="l">${info}</span><span class="r ${chg>=0?'pos':'neg'}">${pct(chg)} 24h</span></div>
       ${radar}
     </div>`;
   }).join('');
