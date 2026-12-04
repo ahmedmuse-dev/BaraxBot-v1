@@ -427,6 +427,8 @@ export class BinanceError extends Error {
   }
 }
 
+const WEIGHT_SOFT_LIMIT = 2000; // Binance futures IP limit is 2400 request weight per minute
+
 export class BinanceFuturesClient {
   static MAINNET = "https://fapi.binance.com";
   static TESTNET = "https://testnet.binancefuture.com";
@@ -480,6 +482,25 @@ export class BinanceFuturesClient {
     this._timeSynced = true;
   }
 
+  /** Per-host block after a 418/429: no request is sent until it expires (retrying extends an IP ban). */
+  static readonly _blockedUntil = new Map<string, number>();
+  static _blockNoticeTs = 0;
+
+  static rateLimitedUntil(testnet = false): number {
+    const host = new URL(testnet ? BinanceFuturesClient.TESTNET : BinanceFuturesClient.MAINNET).host;
+    return BinanceFuturesClient._blockedUntil.get(host) ?? 0;
+  }
+
+  private _block(untilMs: number, why: string): void {
+    const host = new URL(this.base).host;
+    const prev = BinanceFuturesClient._blockedUntil.get(host) ?? 0;
+    if (untilMs <= prev) return;
+    BinanceFuturesClient._blockedUntil.set(host, untilMs);
+    const secs = Math.round((untilMs - Date.now()) / 1000);
+    log.warning(`Binance ${why} on ${host}: pausing all requests for ${secs}s`);
+    recordDiagnostic("binance", "error", `${why}: requests paused ${secs}s`);
+  }
+
   async request<T = any>(
     method: string,
     reqPath: string,
@@ -498,6 +519,14 @@ export class BinanceFuturesClient {
     const headers: Record<string, string> = { "User-Agent": "BaraxBot/2.0" };
     if (this.apiKey) headers["X-MBX-APIKEY"] = this.apiKey;
     const baseUrl = this.base + reqPath;
+    const host = new URL(this.base).host;
+    const blockedUntil = BinanceFuturesClient._blockedUntil.get(host) ?? 0;
+    if (Date.now() < blockedUntil) {
+      throw new BinanceError(method, reqPath, {
+        status: 429,
+        msg: `rate limited, paused until ${new Date(blockedUntil).toISOString()}`,
+      });
+    }
 
     if (signed) {
       if (!this.hasKeys()) {
@@ -546,6 +575,11 @@ export class BinanceFuturesClient {
       }
 
       const text = await resp.text();
+      const used = Number(resp.headers.get("x-mbx-used-weight-1m") || "0");
+      if (used >= WEIGHT_SOFT_LIMIT) {
+        // Close to the 2400/min IP limit: wait for the next minute window instead of getting banned
+        this._block(Math.ceil((Date.now() + 1) / 60_000) * 60_000 + 1000, `request weight ${used}/min`);
+      }
       if (resp.status === 200) {
         try {
           return JSON.parse(text) as T;
@@ -589,19 +623,20 @@ export class BinanceFuturesClient {
         continue;
       }
 
+      if (isRateLimit) {
+        // Never retry a rate limit: block the whole host until Binance allows requests again
+        const banMatch = /banned until (\d{12,})/i.exec(msg);
+        const retryAfterSec = Number(resp.headers.get("retry-after") || "0");
+        const until = banMatch
+          ? Number(banMatch[1]) + 5_000
+          : Date.now() + (retryAfterSec > 0 ? retryAfterSec * 1000 : resp.status === 418 ? 120_000 : 30_000);
+        this._block(until, resp.status === 418 || banMatch ? "IP banned (418)" : `rate limit (${resp.status})`);
+        throw err;
+      }
       if (transient) {
         lastExc = err;
         attempt += 1;
-        const retryAfterSec = Number(resp.headers.get("retry-after") || "0");
-        const backoffMs =
-          isRateLimit && retryAfterSec > 0
-            ? Math.min(15_000, retryAfterSec * 1000)
-            : (isRateLimit ? 3000 : 1500) * attempt;
-        if (isRateLimit) {
-          log.warning(`Binance rate limit (${resp.status}) on ${reqPath}, backing off ${backoffMs}ms`);
-          recordDiagnostic("binance", "warn", `Rate limit ${resp.status} on ${reqPath}`);
-        }
-        await sleep(backoffMs);
+        await sleep(1500 * attempt);
         continue;
       }
 
@@ -1474,7 +1509,7 @@ export interface PriorityWatchlistState {
 }
 
 
-const _TICKER_CACHE = { ts: 0, rows: [] as any[] };
+const _TICKER_CACHE = { ts: 0, rows: [] as any[], pending: null as Promise<any[]> | null };
 const _MARK_CACHE = { ts: 0, map: new Map<string, { markPrice: number; fundingRate: number }>() };
 
 export async function tickersCached(ttl = 10): Promise<any[]> {
@@ -1482,13 +1517,23 @@ export async function tickersCached(ttl = 10): Promise<any[]> {
   if (nowSec - _TICKER_CACHE.ts < ttl && _TICKER_CACHE.rows.length > 0) {
     return _TICKER_CACHE.rows;
   }
-  const rows = await MARKET.ticker24hr();
-  if (Array.isArray(rows)) {
-    _TICKER_CACHE.ts = nowSec;
-    _TICKER_CACHE.rows = rows;
-  }
-  return _TICKER_CACHE.rows;
+  if (_TICKER_CACHE.pending) return _TICKER_CACHE.pending;
+  _TICKER_CACHE.pending = (async () => {
+    try {
+      const rows = await MARKET.ticker24hr(); // weight 40: one request shared by every caller
+      if (Array.isArray(rows)) {
+        _TICKER_CACHE.ts = Date.now() / 1000;
+        _TICKER_CACHE.rows = rows;
+      }
+      return _TICKER_CACHE.rows;
+    } finally {
+      _TICKER_CACHE.pending = null;
+    }
+  })();
+  return _TICKER_CACHE.pending;
 }
+
+let _MARK_PENDING: Promise<Map<string, { markPrice: number; fundingRate: number }>> | null = null;
 
 export async function allMarkPricesCached(
   ttl = 3
@@ -1497,20 +1542,28 @@ export async function allMarkPricesCached(
   if (nowSec - _MARK_CACHE.ts < ttl && _MARK_CACHE.map.size > 0) {
     return _MARK_CACHE.map;
   }
-  const rows = await MARKET.markPrice();
-  const map = new Map<string, { markPrice: number; fundingRate: number }>();
-  if (Array.isArray(rows)) {
-    for (const r of rows) {
-      if (!r?.symbol) continue;
-      map.set(String(r.symbol), {
-        markPrice: Number(r.markPrice || 0),
-        fundingRate: Number(r.lastFundingRate || 0),
-      });
+  if (_MARK_PENDING) return _MARK_PENDING;
+  _MARK_PENDING = (async () => {
+    try {
+      const rows = await MARKET.markPrice();
+      const map = new Map<string, { markPrice: number; fundingRate: number }>();
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (!r?.symbol) continue;
+          map.set(String(r.symbol), {
+            markPrice: Number(r.markPrice || 0),
+            fundingRate: Number(r.lastFundingRate || 0),
+          });
+        }
+        _MARK_CACHE.ts = Date.now() / 1000;
+        _MARK_CACHE.map = map;
+      }
+      return _MARK_CACHE.map;
+    } finally {
+      _MARK_PENDING = null;
     }
-    _MARK_CACHE.ts = nowSec;
-    _MARK_CACHE.map = map;
-  }
-  return _MARK_CACHE.map;
+  })();
+  return _MARK_PENDING;
 }
 
 function _freshDiscovery(): DiscoveryState {
@@ -2446,6 +2499,7 @@ async function replaceInvalidPriorityItems(
 
 export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | null> {
   if (_scanRunning || _monitorRunning) return DIAG.last_scan_stats;
+  if (Date.now() < BinanceFuturesClient.rateLimitedUntil()) return DIAG.last_scan_stats; // paused by Binance rate limit
   _scanRunning = true;
   _monitorRunning = true;
   emitUpdate("scan_start");
@@ -3477,7 +3531,7 @@ export function getSignals(limit = 50): EnrichedSignalRecord[] {
 
 export async function getSignalsLive(limit = 50): Promise<EnrichedSignalRecord[]> {
   if (openSignals().length > 0) {
-    await allMarkPricesCached(2).catch(() => undefined);
+    await allMarkPricesCached(5).catch(() => undefined);
   }
   return getSignals(limit);
 }
@@ -3486,7 +3540,7 @@ export async function getWatchlist(): Promise<PriorityWatchlistEntry[]> {
   const rows = WATCHLIST_STATE.items.map((r) => ({ ...r }));
   let live: Record<string, any> = {};
   try {
-    const list = await tickersCached(3);
+    const list = await tickersCached(10);
     for (const t of list) live[t.symbol] = t;
   } catch {
     live = {};
@@ -3548,7 +3602,7 @@ const _BTC_CACHE = { ts: 0, data: null as any };
 
 export async function getBtc() {
   const nowSec = Date.now() / 1000;
-  if (_BTC_CACHE.data && nowSec - _BTC_CACHE.ts < 2) {
+  if (_BTC_CACHE.data && (nowSec - _BTC_CACHE.ts < 10 || Date.now() < BinanceFuturesClient.rateLimitedUntil())) {
     return _BTC_CACHE.data;
   }
   try {
