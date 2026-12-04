@@ -9,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "barax-hybrid-ema-3.3";
+export const BUILD = "version 3";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
