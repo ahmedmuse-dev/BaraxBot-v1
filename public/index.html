@@ -319,7 +319,7 @@
 
 <header>
   <div class="logo"><svg class="i"><use href="#i-zap"/></svg></div>
-  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures scalping scanner</div></div>
+  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures · Hybrid EMA scanner</div></div>
 </header>
 <div class="chips" id="chips"></div>
 <main id="main"><div class="skel"></div><div class="skel"></div></main>
@@ -538,7 +538,7 @@ function updateCountdown() {
   const s = STATE.status;
   if (!s) return;
   const cd = scanCountdownText(s);
-  $('#subtitle').textContent = cd || 'Binance Futures scalping scanner';
+  $('#subtitle').textContent = cd || 'Binance Futures · Hybrid EMA scanner';
 }
 
 function renderHeader() {
@@ -719,7 +719,7 @@ function updateWatchlist() {
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
     const stateLabel = st === 'APPROACHING' ? 'WAITING 5M' : st;
     const hasSetup = w.setup_type && w.setup_type !== 'NONE';
-    const setup = hasSetup ? String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase()) : '';
+    const setup = hasSetup ? (w.setup_type === 'MOMENTUM' ? 'Momentum' : String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase())) : '';
     const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
     const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
     const entry = Number(w.entry_level);
@@ -733,7 +733,7 @@ function updateWatchlist() {
     const radar = hasEntry
       ? `<div class="radar"><div class="rl"><span class="lft">Entry <b>${price(entry)}</b><em class="${near?'near':''}">· ${away.toFixed(2)}% away</em></span>${statePill}</div>
            <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
-      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : 'No setup yet'}</span>${statePill}</div>`;
+      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : (w.invalid_reason ? esc(w.invalid_reason) : 'Waiting for pullback or momentum retest')}</span>${statePill}</div>`;
     const info = hasSetup
       ? `<span class="setup">${esc(setup)}</span> · <span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>`
       : `<span class="setup">${esc(w.category||'Altcoin')}</span> · Vol $${money(w.volume_usdt)}`;
@@ -762,14 +762,14 @@ const GROUPS = [
     ['int','Opportunity expiry (min)','opportunity_ttl_min'],
     ['sub','Liquidity filters'],
     ['float','Min 24h volume (USDT)','min_volume_usdt'],['float','Max spread %','max_spread_pct']]],
-  ['target','violet','Strategy · EMA Pullback','EMA 9/21/50 · 4H direction → 1H trend → 15M pullback → 5M confirmation. Signals only after a 5M candle close.', [
+  ['target','violet','Strategy · Hybrid EMA','EMA 9/21/50 · Setup A: 15M EMA21 pullback → 5M confirmation. Setup B: 15M breakout + EMA9 retest → 5M confirmation. Both share one score, SL and RR engine.', [
     ['sub','Signal quality'],
     ['float','Min score (0–100)','min_score'],['float','Min risk/reward','min_rr'],
     ['int','Max active signals','max_active_signals'],['int','Cooldown after close (min)','cooldown_minutes'],
-    ['sub','15M pullback'],
+    ['sub','Setup A · 15M pullback'],
     ['int','Pullback window (15m candles)','pullback_lookback'],['float','Pullback zone (× ATR)','pullback_tol_atr','Distance from EMA21 that counts as a touch'],
     ['float','RSI long max','rsi_long_max'],['float','RSI short min','rsi_short_min'],
-    ['sub','5M confirmation'],
+    ['sub','Shared 5M confirmation'],
     ['float','Min volume × SMA20','volume_mult_min'],
     ['sub','Market filters'],
     ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
