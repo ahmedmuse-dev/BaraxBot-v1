@@ -66,25 +66,22 @@
   .trend.wbear{color:#ff9aa8;background:rgba(255,93,115,.08);border-color:rgba(255,93,115,.22);}
   .trend.bear{color:var(--red);background:rgba(255,93,115,.14);border-color:rgba(255,93,115,.3);}
   .trend.sbear{color:#fff;background:var(--red);} .trend.hvol{color:var(--amber);background:rgba(255,181,68,.14);border-color:rgba(255,181,68,.32);}
-  .btc-top{display:flex;align-items:center;gap:12px;}
-  .orb{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;font-weight:800;font-size:19px;flex:none;
-       color:#ffb544;background:rgba(255,181,68,.15);}
-  .btc-name{font-weight:700;font-size:15px;min-width:0;flex:1;} .btc-name small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sub);font-weight:500;font-size:12px;}
-  .btc-price{margin-left:auto;text-align:right;flex:none;}
-  .btc-price b{display:block;font-size:clamp(19px,5.4vw,23px);font-variant-numeric:tabular-nums;}
-  .pct{display:inline-flex;align-items:center;gap:3px;font-weight:700;font-size:12px;padding:2px 7px;border-radius:99px;margin-top:3px;}
+  .mk-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
+  .mk-l{min-width:0;} .mk-l small{display:block;color:var(--sub);font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px;white-space:nowrap;}
+  .mk-r{text-align:right;flex:none;} .mk-r small{display:block;color:var(--dim);font-size:11px;font-weight:600;letter-spacing:.04em;}
+  .mk-r b{display:block;font-size:clamp(19px,5.4vw,23px);font-variant-numeric:tabular-nums;margin:2px 0 3px;}
+  .pct{display:inline-flex;align-items:center;gap:3px;font-weight:700;font-size:12px;padding:2px 7px;border-radius:99px;}
   .pct.up{color:var(--green);background:rgba(74,222,128,.13);} .pct.dn{color:var(--red);background:rgba(255,93,115,.13);}
-  .hl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;}
-  .hl div{background:rgba(5,8,6,.35);border:1px solid var(--line);border-radius:12px;padding:9px 10px;min-width:0;}
-  .hl span{display:block;color:var(--sub);font-size:11px;font-weight:600;}
-  .hl b{display:block;margin-top:2px;font-size:clamp(13px,3.7vw,15px);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .hl .hi b{color:var(--green);} .hl .lo b{color:var(--red);}
+  .mk-g{display:grid;grid-template-columns:1fr 1fr;gap:1px;margin-top:14px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;}
+  .mk-g div{background:var(--card);padding:9px 11px;min-width:0;}
+  .mk-g span{display:block;color:var(--sub);font-size:11px;font-weight:600;}
+  .mk-g b{display:block;margin-top:2px;font-size:14px;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .mk-g .hi b{color:var(--green);} .mk-g .lo b{color:var(--red);}
   .range{margin-top:14px;} .range .bar{height:6px;border-radius:99px;position:relative;
        background:linear-gradient(90deg,var(--red),var(--amber) 50%,var(--green));opacity:.85;}
   .range .pin{position:absolute;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--card);
        transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(255,255,255,.35);transition:left .5s;}
   .range .lbl{display:flex;justify-content:space-between;color:var(--dim);font-size:11px;margin-top:6px;}
-  .btc-foot{display:flex;justify-content:space-between;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--sub);font-size:12px;}
 
   /* stat tiles */
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;}
@@ -609,35 +606,30 @@ function btcCard() {
   const fl = flash('BTC', b.price);
   const [tLabel, tCls] = marketTrend(b);
   return `<div class="card">
-    <div class="card-h"><span class="ic">${ic('act')}</span>Market trend · 24h<span class="right"><span class="trend ${tCls}"><i></i>${tLabel}</span></span></div>
-    <div class="btc-top">
-      <div class="orb">₿</div>
-      <div class="btc-name">Bitcoin<small>BTCUSDT · Perpetual</small></div>
-      <div class="btc-price"><b class="${fl}">$${price(b.price)}</b>
+    <div class="mk-top">
+      <div class="mk-l"><small>Market trend · 24h</small><span class="trend ${tCls}"><i></i>${tLabel}</span></div>
+      <div class="mk-r"><small>BTCUSDT · PERP</small><b class="${fl}">$${price(b.price)}</b>
         <span class="pct ${up?'up':'dn'}">${ic(up?'aup':'adown','sm')}${pct(chg)}</span></div>
     </div>
-    <div class="hl">
+    <div class="mk-g">
       <div class="hi"><span>24h High</span><b>$${price(b.high)}</b></div>
       <div class="lo"><span>24h Low</span><b>$${price(b.low)}</b></div>
+      <div><span>Open</span><b>$${price(b.open)}</b></div>
+      <div><span>Volume</span><b>$${money(b.volume_usdt)}</b></div>
     </div>
     <div class="range"><div class="bar"><div class="pin" style="left:${rp}%"></div></div>
       <div class="lbl"><span>Low</span><span>${rp.toFixed(0)}% of daily range</span><span>High</span></div></div>
-    <div class="btc-foot"><span>Open $${price(b.open)}</span><span>Vol $${money(b.volume_usdt)}</span></div>
   </div>`;
 }
 
 function renderHome() {
   const s = STATE.stats || {};
   const open = STATE.signals.filter(x => x.status === 'OPEN');
-  const pnl = Number(s.total_pnl_pct ?? 0);
-  const pfDisp = s.profit_factor != null ? s.profit_factor : (s.total_closed > 0 && s.losses === 0 ? '∞' : '—');
   let h = btcCard();
   h += myTradeHome();
   h += `<div class="grid2">
     <div class="tile"><div class="ic green">${ic('award')}</div><b>${s.win_rate ?? '—'}${s.win_rate!=null?'%':''}</b><span>Win rate</span></div>
     <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.total_closed ?? 0}</b><span>Closed trades</span></div>
-    <div class="tile"><div class="ic ${pnl>=0?'green':'red'}">${ic(pnl>=0?'up':'down')}</div><b class="${pnl>=0?'pos':'neg'}">${pct(pnl)}</b><span>Total PnL</span></div>
-    <div class="tile"><div class="ic violet">${ic('dollar')}</div><b>${pfDisp}</b><span>Profit factor</span></div>
   </div>`;
   h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
   h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
