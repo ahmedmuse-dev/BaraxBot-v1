@@ -660,7 +660,7 @@ function sigCard(s) {
       : `<span class="pill mute">${esc(s.status)}</span>`)
     : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
   const tag = s.exec_error ? `<span class="tg warn">PAPER</span>` : (s.auto_trade ? `<span class="tg">AUTO</span>` : '');
-  const setup = SETUP_LABEL[s.setup] || String(s.setup||'').replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
+  const setup = 'Pullback';
   const scoreVal = Math.max(0, Math.min(100, Number(s.score) || 0));
   const execErr = s.exec_error ? `<div class="sig-err" onclick="this.classList.toggle('open')">${esc(s.exec_error)}</div>` : '';
   const E = Number(s.entry), SL = Number(s.sl), TP = Number(s.tp);
@@ -703,7 +703,7 @@ function wireWatchlist() {
     updateWatchlist();
   }));
 }
-const SETUP_LABEL = { PULLBACK:'EMA pullback', EMA_REJECTION:'EMA rejection', ENGULFING:'Engulfing', PIN_BAR:'Pin bar', INSIDE_BAR:'Inside bar', MOMENTUM:'Momentum', EMA_9_15_200:'EMA 9/15/200' };
+const SETUP_LABEL = { PULLBACK:'Pullback' };
 function updateWatchlist() {
   const list = $('#wlList'); if (!list) return;
   const entryAway = w => {
@@ -729,7 +729,7 @@ function updateWatchlist() {
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
     const stateLabel = st === 'APPROACHING' ? 'WAITING 5M' : st;
     const hasSetup = w.setup_type && w.setup_type !== 'NONE';
-    const setup = hasSetup ? (SETUP_LABEL[w.setup_type] || String(w.setup_type).replace(/_/g,' ').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase())) : '';
+    const setup = hasSetup ? 'Pullback' : '';
     const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
     const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
     const entry = Number(w.entry_level);
