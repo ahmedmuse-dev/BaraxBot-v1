@@ -66,6 +66,9 @@
   .trend.wbear{color:#ff9aa8;background:rgba(255,93,115,.08);border-color:rgba(255,93,115,.22);}
   .trend.bear{color:var(--red);background:rgba(255,93,115,.14);border-color:rgba(255,93,115,.3);}
   .trend.sbear{color:#fff;background:var(--red);} .trend.hvol{color:var(--amber);background:rgba(255,181,68,.14);border-color:rgba(255,181,68,.32);}
+  .btc{position:relative;border:1px solid var(--line2);
+       background:radial-gradient(420px 200px at 100% 0%,rgba(155,226,42,.22),rgba(155,226,42,0) 70%),
+                  linear-gradient(145deg,#1b3410,#0a1409 65%);}
   .mk-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;}
   .mk-l{min-width:0;} .mk-l small{display:block;color:var(--sub);font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px;white-space:nowrap;}
   .mk-r{text-align:right;flex:none;} .mk-r small{display:block;color:var(--dim);font-size:11px;font-weight:600;letter-spacing:.04em;}
@@ -73,14 +76,14 @@
   .pct{display:inline-flex;align-items:center;gap:3px;font-weight:700;font-size:12px;padding:2px 7px;border-radius:99px;}
   .pct.up{color:var(--green);background:rgba(74,222,128,.13);} .pct.dn{color:var(--red);background:rgba(255,93,115,.13);}
   .mk-g{display:grid;grid-template-columns:1fr 1fr;gap:1px;margin-top:14px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;}
-  .mk-g div{background:var(--card);padding:9px 11px;min-width:0;}
+  .mk-g div{background:rgba(5,8,6,.55);padding:9px 11px;min-width:0;}
   .mk-g span{display:block;color:var(--sub);font-size:11px;font-weight:600;}
   .mk-g b{display:block;margin-top:2px;font-size:14px;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .mk-g .hi b{color:var(--green);} .mk-g .lo b{color:var(--red);}
   .range{margin-top:14px;} .range .bar{height:6px;border-radius:99px;position:relative;
        background:linear-gradient(90deg,var(--red),var(--amber) 50%,var(--green));opacity:.85;}
   .range .pin{position:absolute;top:50%;width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--card);
-       transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(255,255,255,.35);transition:left .5s;}
+       transform:translate(-50%,-50%);box-shadow:0 0 0 2px rgba(255,255,255,.35);transition:left .5s;border-color:#13260c;}
   .range .lbl{display:flex;justify-content:space-between;color:var(--dim);font-size:11px;margin-top:6px;}
 
   /* stat tiles */
@@ -605,7 +608,7 @@ function btcCard() {
   const rp = Number.isFinite(rpRaw) ? Math.min(100, Math.max(0, rpRaw)) : 50;
   const fl = flash('BTC', b.price);
   const [tLabel, tCls] = marketTrend(b);
-  return `<div class="card">
+  return `<div class="card btc">
     <div class="mk-top">
       <div class="mk-l"><small>Market trend · 24h</small><span class="trend ${tCls}"><i></i>${tLabel}</span></div>
       <div class="mk-r"><small>BTCUSDT · PERP</small><b class="${fl}">$${price(b.price)}</b>
