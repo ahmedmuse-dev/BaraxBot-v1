@@ -9,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "version 3";
+export const BUILD = "version 4";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -98,8 +98,7 @@ export interface ScanFunnelStats {
   signals_opened: number;
   rejected: {
     cooldown_or_open: number;
-    trend_4h: number;
-    trend_1h: number;
+    trend_15m: number;
     volatility: number;
     funding: number;
     structure: number;
@@ -116,7 +115,7 @@ export interface ScanFunnelStats {
 
 export function newRejected(): ScanFunnelStats["rejected"] {
   return {
-    cooldown_or_open: 0, trend_4h: 0, trend_1h: 0, volatility: 0, funding: 0, structure: 0,
+    cooldown_or_open: 0, trend_15m: 0, volatility: 0, funding: 0, structure: 0,
     pullback: 0, confirm_5m: 0, volume: 0, rr_or_sl: 0, low_score: 0, duplicate: 0, data: 0, error: 0,
   };
 }
@@ -165,7 +164,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 10;
+export const SETTINGS_VER = 11;
 
 export interface Settings {
   settings_ver: number;
@@ -186,7 +185,7 @@ export interface Settings {
   scan_interval_s: number;
   cooldown_minutes: number;
 
-  // EMA Pullback strategy (EMA 9/21/50 on 4H -> 1H -> 15M -> 5M)
+  // EMA 9/15/200 strategy: 15M trend -> 5M pullback + rejection + break of structure
   min_score: number;
   min_rr: number;
   sl_atr_mult: number;
@@ -195,8 +194,6 @@ export interface Settings {
   max_atr_pct_15m: number;
   max_funding_rate_pct: number;
   volume_mult_min: number;
-  rsi_long_max: number;
-  rsi_short_min: number;
   pullback_lookback: number;
   pullback_tol_atr: number;
 
@@ -236,16 +233,14 @@ export const DEFAULTS: Settings = {
 
   min_score: 80,
   min_rr: 2.0,
-  sl_atr_mult: 0.3,
+  sl_atr_mult: 0.2,
   max_sl_pct: 2.0,
   min_atr_pct_15m: 0.20,
   max_atr_pct_15m: 3.0,
   max_funding_rate_pct: 0.05,
-  volume_mult_min: 1.2,
-  rsi_long_max: 60.0,
-  rsi_short_min: 40.0,
+  volume_mult_min: 1.0,
   pullback_lookback: 6,
-  pullback_tol_atr: 0.50,
+  pullback_tol_atr: 0.25,
 
   auto_trade_enabled: false,
   users_auto_trade_enabled: true,
@@ -289,8 +284,6 @@ export function getSettings(): Settings {
           min_atr_pct_15m: DEFAULTS.min_atr_pct_15m,
           max_atr_pct_15m: DEFAULTS.max_atr_pct_15m,
           volume_mult_min: DEFAULTS.volume_mult_min,
-          rsi_long_max: DEFAULTS.rsi_long_max,
-          rsi_short_min: DEFAULTS.rsi_short_min,
         });
       } else if (oldVer < 8) {
         // Refine only values that still equal the old defaults; preserve admin customizations.
@@ -308,6 +301,15 @@ export function getSettings(): Settings {
       // require the broader legacy migration above.
       if (oldVer < 9 && Number(raw.discovery_interval_hours) === 1) {
         s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+      }
+      // EMA 9/15/200: pullback window, zone, SL buffer and volume now use the 5M timeframe.
+      if (oldVer < 11) {
+        Object.assign(s, {
+          pullback_lookback: DEFAULTS.pullback_lookback,
+          pullback_tol_atr: DEFAULTS.pullback_tol_atr,
+          sl_atr_mult: DEFAULTS.sl_atr_mult,
+          volume_mult_min: DEFAULTS.volume_mult_min,
+        });
       }
       s.settings_ver = SETTINGS_VER;
       saveJson(F_SETTINGS, s);
@@ -336,8 +338,6 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   max_atr_pct_15m: ["float", 0.1, 20],
   max_funding_rate_pct: ["float", 0.01, 1.0],
   volume_mult_min: ["float", 0, 10],
-  rsi_long_max: ["float", 30, 80],
-  rsi_short_min: ["float", 20, 70],
   pullback_lookback: ["int", 2, 12],
   pullback_tol_atr: ["float", 0.05, 2],
   leverage: ["int", 1, 50],
@@ -905,328 +905,348 @@ export function hasGap(candles: Candle[], intervalMs: number, tail = 60): boolea
 }
 
 // ---------------------------------------------------------------------------
-// HYBRID EMA STRATEGY (EMA 9 / 21 / 50): Pullback + Momentum Continuation
-//   4H  market direction
-//   1H  trend confirmation
-//   Setup A: 15M EMA21 pullback -> 5M confirmation
-//   Setup B: 15M range breakout + EMA9 retest -> 5M confirmation
+// EMA 9 / 15 / 200 PULLBACK STRATEGY
+//   15M  trend direction: price vs EMA200 and EMA9 vs EMA15
+//   5M   pullback into the EMA 9/15 zone -> rejection pattern (signal candle)
+//        -> a later 5M candle CLOSES beyond the signal candle high/low and the
+//           last minor swing (break of structure) -> entry
+//   SL   beyond the pullback swing, TP >= min_rr (1:2)
 // ---------------------------------------------------------------------------
 export const STRATEGY = {
-  id: "EMA_PULLBACK",
-  label: "EMA Pullback 9/21/50",
-  ema: { fast: 9, mid: 21, slow: 50 },
+  id: "EMA_9_15_200",
+  label: "EMA 9/15/200 Pullback",
+  ema: { fast: 9, mid: 15, trend: 200 },
   rsiPeriod: 14,
   atrPeriod: 14,
   volSmaPeriod: 20,
 } as const;
 
-export type Frame = "4h" | "1h" | "15m" | "5m";
-export const BARS_NEEDED: Record<Frame, number> = { "4h": 70, "1h": 70, "15m": 90, "5m": 60 };
-export const FETCH_LIMIT: Record<Frame, number> = { "4h": 100, "1h": 100, "15m": 120, "5m": 80 };
+export type Frame = "15m" | "5m";
+export const BARS_NEEDED: Record<Frame, number> = { "15m": 230, "5m": 60 };
+export const FETCH_LIMIT: Record<Frame, number> = { "15m": 300, "5m": 100 };
 
-const STRUCT_REF_BARS = 12; // candles before the pullback used as the swing reference
-const MAX_RUN_BARS = 40; // longest pullback episode we track
-const MIN_RISK_ATR = 0.5; // a stop tighter than this (x 15m ATR) is noise
-const CHASE_ATR = 1.2; // entry may not be further than this (x 15m ATR) from the 15m EMA 21
+const MAX_RUN_BARS = 30; // longest pullback episode tracked (5M candles)
+const BOS_BARS = 3; // minor structure = extreme of the last N candles before the entry candle
+const MIN_RISK_ATR = 0.6; // a stop tighter than this (x 5M ATR) is noise, the stop is widened
+const MIN_RISK_PCT = 0.2; // stop never closer than this % (fees + spread)
+const CHASE_ATR = 1.5; // entry close may not be further than this (x 5M ATR) from the 5M EMA9
 const MIN_BODY_RATIO = 0.4;
 const MIN_CLOSE_LOCATION = 0.6;
 
 export type Dir = "LONG" | "SHORT";
 export type Bias = Dir | "NEUTRAL";
+export type EntryPattern = "EMA_REJECTION" | "ENGULFING" | "PIN_BAR" | "INSIDE_BAR" | "MOMENTUM";
 
-export interface BiasResult {
-  bias: Bias;
-  strength: number; // 0..1
-  reason?: string;
-}
+export const PATTERN_WEIGHT: Record<EntryPattern, number> = {
+  EMA_REJECTION: 1.0,
+  ENGULFING: 1.0,
+  PIN_BAR: 0.95,
+  MOMENTUM: 0.9,
+  INSIDE_BAR: 0.85,
+};
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 const clamp01 = (n: number): number => Math.max(0, Math.min(1, n));
 
-/** 4H market direction: price vs EMA50, EMA21 vs EMA50 and EMA50 slope all agree. */
-export function marketBias4h(c: Candle[]): BiasResult {
-  if (c.length < BARS_NEEDED["4h"]) return { bias: "NEUTRAL", strength: 0, reason: "insufficient 4H data" };
-  const E = STRATEGY.ema;
-  const closes = c.map((x) => x.close);
-  const e21 = emaSeries(closes, E.mid);
-  const e50 = emaSeries(closes, E.slow);
-  const n = closes.length - 1;
-  const a = atr(c, STRATEGY.atrPeriod);
-  const spread = e21[n] - e50[n];
-  const slope = e50[n] - e50[n - 5];
-  const strength = a > 0 ? clamp01(Math.abs(spread) / (0.6 * a)) : 0;
-  if (closes[n] > e50[n] && spread > 0 && slope > 0) return { bias: "LONG", strength };
-  if (closes[n] < e50[n] && spread < 0 && slope < 0) return { bias: "SHORT", strength };
-  return { bias: "NEUTRAL", strength, reason: "4H trend unclear" };
-}
-
-/** 1H trend confirmation: EMA9 > EMA21 > EMA50 with price on the right side of EMA50 (mirrored for shorts). */
-export function trendBias1h(c: Candle[]): BiasResult {
-  if (c.length < BARS_NEEDED["1h"]) return { bias: "NEUTRAL", strength: 0, reason: "insufficient 1H data" };
-  const E = STRATEGY.ema;
-  const closes = c.map((x) => x.close);
-  const e9 = emaSeries(closes, E.fast);
-  const e21 = emaSeries(closes, E.mid);
-  const e50 = emaSeries(closes, E.slow);
-  const n = closes.length - 1;
-  const a = atr(c, STRATEGY.atrPeriod);
-  const strength = a > 0 ? clamp01(Math.abs(e9[n] - e50[n]) / a) : 0;
-  if (e9[n] > e21[n] && e21[n] > e50[n] && closes[n] > e50[n]) return { bias: "LONG", strength };
-  if (e9[n] < e21[n] && e21[n] < e50[n] && closes[n] < e50[n]) return { bias: "SHORT", strength };
-  return { bias: "NEUTRAL", strength, reason: "1H trend not confirmed" };
-}
-
-export interface PullbackResult {
-  ok: boolean;
-  reason?: "no_data" | "trend_15m" | "no_pullback" | "structure_broken";
-  ema21: number;
+export interface TrendResult {
+  bias: Bias;
+  strength: number; // 0..1
+  price: number;
+  ema9: number;
+  ema15: number;
+  ema200: number;
   atr: number;
   atrPct: number;
   rsi: number;
-  rsiOk: boolean;
-  distAtr: number; // |last close - EMA21| in ATR units
-  proxPct: number; // same distance in % of price
-  start?: number; // open time of the first candle of this pullback episode (identifies the pullback)
-  extreme?: number; // pullback low (LONG) / pullback high (SHORT)
-  swing?: number; // swing low (LONG) / swing high (SHORT) the pullback must hold
-  targetLevel?: number; // nearest opposing structure level before the pullback (resistance for LONG / support for SHORT)
-  touchAtr?: number; // closest approach to EMA21 (ATR units, >0 = stopped short of the EMA, <0 = pierced it)
+  reason?: string;
 }
 
-/**
- * 15M pullback toward EMA21 inside a valid trend.
- *  - 15M trend still aligned (EMA21 vs EMA50, price vs EMA50)
- *  - within the last `pullback_lookback` candles price came within `pullback_tol_atr` x ATR of EMA21
- *  - no candle of the pullback closed through EMA50 and the pullback held the previous swing low/high
- */
-export function detectPullback15m(c15: Candle[], dir: Dir, S: Settings): PullbackResult {
-  const empty: PullbackResult = {
-    ok: false, reason: "no_data", ema21: 0, atr: 0, atrPct: 0, rsi: 50, rsiOk: false, distAtr: 99, proxPct: 99,
+/** 15M trend: LONG = close > EMA200 and EMA9 > EMA15; SHORT = close < EMA200 and EMA9 < EMA15. */
+export function trend15m(c15: Candle[]): TrendResult {
+  const empty: TrendResult = {
+    bias: "NEUTRAL", strength: 0, price: 0, ema9: 0, ema15: 0, ema200: 0, atr: 0, atrPct: 0, rsi: 50,
+    reason: "insufficient 15M data",
   };
   if (c15.length < BARS_NEEDED["15m"]) return empty;
   const E = STRATEGY.ema;
-  const long = dir === "LONG";
   const closes = c15.map((x) => x.close);
-  const e21 = emaSeries(closes, E.mid);
-  const e50 = emaSeries(closes, E.slow);
+  const e9 = emaSeries(closes, E.fast);
+  const e15 = emaSeries(closes, E.mid);
+  const e200 = emaSeries(closes, E.trend);
   const n = closes.length - 1;
   const price = closes[n];
   const a = atr(c15, STRATEGY.atrPeriod);
   if (!(a > 0) || !(price > 0)) return empty;
-  const r = rsi(closes, STRATEGY.rsiPeriod);
-  const res: PullbackResult = {
-    ok: false,
-    ema21: e21[n],
-    atr: a,
-    atrPct: (a / price) * 100,
-    rsi: r,
-    rsiOk: long ? r <= S.rsi_long_max : r >= S.rsi_short_min,
-    distAtr: Math.abs(price - e21[n]) / a,
-    proxPct: (Math.abs(price - e21[n]) / price) * 100,
+  const base = {
+    price, ema9: e9[n], ema15: e15[n], ema200: e200[n], atr: a, atrPct: (a / price) * 100,
+    rsi: rsi(closes, STRATEGY.rsiPeriod),
   };
-
-  const aligned = long ? e21[n] > e50[n] && price > e50[n] : e21[n] < e50[n] && price < e50[n];
-  if (!aligned) return { ...res, reason: "trend_15m" };
-
-  const L = Math.max(2, Math.trunc(S.pullback_lookback));
-  const tol = S.pullback_tol_atr * a;
-  const touch = (i: number): boolean => (long ? c15[i].low <= e21[i] + tol : c15[i].high >= e21[i] - tol);
-
-  let j = -1;
-  for (let i = n; i >= n - L + 1; i--) {
-    if (touch(i)) {
-      j = i;
-      break;
-    }
+  let bias: Bias = "NEUTRAL";
+  if (price > e200[n] && e9[n] > e15[n]) bias = "LONG";
+  else if (price < e200[n] && e9[n] < e15[n]) bias = "SHORT";
+  if (bias === "NEUTRAL") {
+    const side = price > e200[n] ? "above" : "below";
+    return { ...base, bias, strength: 0, reason: `15M trend not aligned (price ${side} EMA200, EMA9/15 disagree)` };
   }
-  if (j < 0) return { ...res, reason: "no_pullback" };
-
-  // One contiguous run of candles inside the zone = one pullback episode
-  let start = j;
-  while (start - 1 >= n - MAX_RUN_BARS && touch(start - 1)) start--;
-
-  for (let i = start; i <= n; i++) {
-    if (long ? closes[i] <= e50[i] : closes[i] >= e50[i]) return { ...res, reason: "structure_broken" };
-  }
-
-  const refFrom = Math.max(0, start - STRUCT_REF_BARS);
-  let extreme = long ? Infinity : -Infinity;
-  let swing = long ? Infinity : -Infinity;
-  for (let i = start; i <= n; i++) extreme = long ? Math.min(extreme, c15[i].low) : Math.max(extreme, c15[i].high);
-  for (let i = refFrom; i < start; i++) swing = long ? Math.min(swing, c15[i].low) : Math.max(swing, c15[i].high);
-  if (!Number.isFinite(swing) || (long ? extreme <= swing : extreme >= swing)) {
-    return { ...res, reason: "structure_broken" };
-  }
-
-  // Identify nearby opposing structure so the fixed-RR target is not placed straight
-  // through a recent resistance (LONG) or support (SHORT).
-  const targetFrom = Math.max(0, start - 24);
-  let targetLevel = long ? -Infinity : Infinity;
-  for (let i = targetFrom; i < start; i++) {
-    targetLevel = long ? Math.max(targetLevel, c15[i].high) : Math.min(targetLevel, c15[i].low);
-  }
-  if (!Number.isFinite(targetLevel)) targetLevel = NaN;
-
-  // Closest approach to EMA21 across the episode (signed: >0 stopped short of the EMA, <0 pierced it)
-  let touchAtr = Infinity;
-  for (let i = start; i <= j; i++) {
-    const d = long ? (c15[i].low - e21[i]) / a : (e21[i] - c15[i].high) / a;
-    if (Math.abs(d) < Math.abs(touchAtr)) touchAtr = d;
-  }
-  return { ...res, ok: true, reason: undefined, start: c15[start].time, extreme, swing, targetLevel, touchAtr };
+  const long = bias === "LONG";
+  const slope = e200[n] - e200[Math.max(0, n - 10)];
+  const slopeOk = long ? slope > 0 : slope < 0;
+  const strength =
+    0.5 * clamp01(Math.abs(price - e200[n]) / (2 * a)) +
+    0.3 * clamp01(Math.abs(e9[n] - e15[n]) / (0.5 * a)) +
+    0.2 * (slopeOk ? 1 : 0);
+  return { ...base, bias, strength };
 }
 
-export interface ConfirmResult {
+export type SetupStage = "none" | "pullback" | "pattern" | "confirmed";
+
+export interface Setup5mResult {
   ok: boolean;
-  reason?: "no_data" | "candle" | "volume" | "extended";
-  price: number;
-  low: number;
-  high: number;
+  stage: SetupStage;
+  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended";
+  pattern?: EntryPattern;
+  patternQ: number; // 0..1
+  price: number; // last closed 5M close
+  ema9: number;
+  ema15: number;
+  atr: number; // 5M ATR
+  rsi: number; // 5M RSI
+  zoneLevel: number; // EMA zone edge price pulls back to (max EMA for LONG, min EMA for SHORT)
+  distAtr: number; // distance from the zone (ATR units, 0 = inside)
+  proxPct: number; // same distance in % of price
+  breakLevel?: number; // level a 5M close must break (signal candle high/low + minor structure)
+  start?: number; // open time of the first candle of the pullback episode (pullback id)
+  extreme?: number; // pullback low (LONG) / high (SHORT) up to the entry candle
+  touchAtr?: number; // deepest approach to EMA15 (ATR units; 0 = touched EMA15 exactly)
   barTs: number;
   volRatio: number;
   bodyRatio: number;
-  closeLoc: number; // where the close sits inside the candle range, in the trade direction (0..1)
+  closeLoc: number;
 }
 
-/** 5M entry confirmation: a closed candle in the trade direction, with volume, close to the pullback zone. */
-export function confirmEntry5m(c5: Candle[], dir: Dir, S: Settings, ref: { ema21: number; atr: number }): ConfirmResult {
-  const none: ConfirmResult = { ok: false, reason: "no_data", price: 0, low: 0, high: 0, barTs: 0, volRatio: 0, bodyRatio: 0, closeLoc: 0 };
-  if (c5.length < BARS_NEEDED["5m"]) return none;
-  const long = dir === "LONG";
-  const n = c5.length - 1;
-  const last = c5[n];
-  const prev = c5[n - 1];
-  const closes = c5.map((x) => x.close);
-  const e9 = ema(closes, STRATEGY.ema.fast);
-  const range = Math.max(last.high - last.low, 1e-12);
-  const bodyRatio = Math.abs(last.close - last.open) / range;
-  const closeLoc = long ? (last.close - last.low) / range : (last.high - last.close) / range;
-  const vSma = volumeSma(c5, STRATEGY.volSmaPeriod);
-  const volRatio = vSma > 0 ? last.volume / vSma : 0;
-  const base: ConfirmResult = {
-    ok: false, price: last.close, low: last.low, high: last.high, barTs: last.time, volRatio, bodyRatio, closeLoc,
-  };
-
-  const structureFrom = Math.max(0, n - 3);
-  let priorHigh = -Infinity;
-  let priorLow = Infinity;
-  for (let i = structureFrom; i < n; i++) {
-    priorHigh = Math.max(priorHigh, c5[i].high);
-    priorLow = Math.min(priorLow, c5[i].low);
-  }
-  const structureBreak = long ? last.close > priorHigh : last.close < priorLow;
-  const candleOk = long
-    ? last.close > last.open && last.close > prev.close && last.close > e9 && structureBreak
-    : last.close < last.open && last.close < prev.close && last.close < e9 && structureBreak;
-  if (!candleOk || bodyRatio < MIN_BODY_RATIO || closeLoc < MIN_CLOSE_LOCATION) return { ...base, reason: "candle" };
-  if (!(volRatio >= S.volume_mult_min)) return { ...base, reason: "volume" };
-  if (Math.abs(last.close - ref.ema21) > CHASE_ATR * ref.atr) return { ...base, reason: "extended" };
-  return { ...base, ok: true };
+interface PatternHit {
+  pattern: EntryPattern;
+  q: number;
 }
 
 /**
- * Momentum continuation: aligned 15M EMA 9/21/50, a recent range breakout,
- * then a controlled retest of EMA9 that holds EMA21. It deliberately waits
- * for a retest instead of buying/selling an extended impulse candle.
+ * Rejection pattern on candle s (the signal candle), in the trade direction.
+ * Priority: Engulfing > Pin bar > EMA rejection > Inside bar > Momentum.
  */
-export function detectMomentum15m(c15: Candle[], dir: Dir): PullbackResult {
-  const empty: PullbackResult = {
-    ok: false, reason: "no_data", ema21: 0, atr: 0, atrPct: 0, rsi: 50,
-    rsiOk: false, distAtr: 99, proxPct: 99,
-  };
-  if (c15.length < BARS_NEEDED["15m"]) return empty;
+export function detectPattern5m(
+  c5: Candle[], s: number, dir: Dir, zoneTop: number[], zoneBot: number[], e9: number[], e15: number[]
+): PatternHit | null {
+  if (s < 12 || s >= c5.length) return null;
   const long = dir === "LONG";
-  const closes = c15.map((x) => x.close);
-  const e9 = emaSeries(closes, STRATEGY.ema.fast);
-  const e21 = emaSeries(closes, STRATEGY.ema.mid);
-  const e50 = emaSeries(closes, STRATEGY.ema.slow);
-  const n = c15.length - 1;
-  const last = c15[n];
-  const a = atr(c15, STRATEGY.atrPeriod);
-  if (!(a > 0) || !(last.close > 0)) return empty;
-  const r = rsi(closes, STRATEGY.rsiPeriod);
-  const aligned = long
-    ? e9[n] > e21[n] && e21[n] > e50[n] && last.close > e21[n]
-    : e9[n] < e21[n] && e21[n] < e50[n] && last.close < e21[n];
-  const res: PullbackResult = {
-    ok: false, ema21: e21[n], atr: a, atrPct: (a / last.close) * 100, rsi: r,
-    rsiOk: long ? r >= 48 && r <= 70 : r <= 52 && r >= 30,
-    distAtr: Math.abs(last.close - e9[n]) / a,
-    proxPct: Math.abs(last.close - e9[n]) / last.close * 100,
-  };
-  if (!aligned) return { ...res, reason: "trend_15m" };
+  const c = c5[s];
+  const p = c5[s - 1];
+  const range = c.high - c.low;
+  if (!(range > 0)) return null;
+  const body = Math.abs(c.close - c.open);
+  const upper = c.high - Math.max(c.open, c.close);
+  const lower = Math.min(c.open, c.close) - c.low;
+  const wickToward = long ? lower : upper; // rejection wick (into the EMA zone)
+  const wickAway = long ? upper : lower;
+  const withTrend = long ? c.close > c.open : c.close < c.open;
+  const closeLoc = long ? (c.close - c.low) / range : (c.high - c.close) / range;
+  const touches = (i: number) => (long ? c5[i].low <= zoneTop[i] : c5[i].high >= zoneBot[i]);
+  const emaHi = Math.max(e9[s], e15[s]);
+  const emaLo = Math.min(e9[s], e15[s]);
+  const backOutside = long ? c.close > emaHi : c.close < emaLo;
+  const holdsMid = long ? c.close > emaLo : c.close < emaHi;
 
-  const breakoutLookback = 12;
-  const firstBreak = Math.max(breakoutLookback, n - 5);
-  let breakout = -1;
-  for (let i = n - 1; i >= firstBreak; i--) {
-    let priorHigh = -Infinity, priorLow = Infinity;
-    for (let j = i - breakoutLookback; j < i; j++) {
-      priorHigh = Math.max(priorHigh, c15[j].high);
-      priorLow = Math.min(priorLow, c15[j].low);
-    }
-    if (long ? c15[i].close > priorHigh : c15[i].close < priorLow) {
-      breakout = i;
-      break;
-    }
-  }
-  if (breakout < 0) return { ...res, reason: "no_pullback" };
-
-  // The most recent closed 15M candle must retest EMA9 and hold EMA21.
-  const retestTol = 0.40 * a;
-  const retested = long
-    ? last.low <= e9[n] + retestTol && last.close > e9[n] && last.close > e21[n]
-    : last.high >= e9[n] - retestTol && last.close < e9[n] && last.close < e21[n];
-  if (!retested) return { ...res, reason: "no_pullback" };
-  for (let i = breakout + 1; i <= n; i++) {
-    if (long ? c15[i].close <= e21[i] : c15[i].close >= e21[i]) {
-      return { ...res, reason: "structure_broken" };
-    }
+  // 1. Engulfing: counter-trend candle fully engulfed by a with-trend body
+  const pBody = Math.abs(p.close - p.open);
+  const pAgainst = long ? p.close < p.open : p.close > p.open;
+  if (
+    withTrend && pAgainst && pBody > 0 && body > pBody && body / range >= 0.5 && (touches(s) || touches(s - 1)) && holdsMid &&
+    (long ? c.close >= p.open && c.open <= p.close : c.close <= p.open && c.open >= p.close)
+  ) {
+    return { pattern: "ENGULFING", q: 0.6 + 0.4 * clamp01(body / pBody - 1) };
   }
 
-  const recentFrom = Math.max(breakout + 1, n - 4);
-  let extreme = long ? Infinity : -Infinity;
-  for (let i = recentFrom; i <= n; i++) extreme = long ? Math.min(extreme, c15[i].low) : Math.max(extreme, c15[i].high);
-  const refFrom = Math.max(0, breakout - breakoutLookback);
-  let swing = long ? Infinity : -Infinity;
-  for (let i = refFrom; i < breakout; i++) swing = long ? Math.min(swing, c15[i].low) : Math.max(swing, c15[i].high);
-  if (!Number.isFinite(extreme) || !Number.isFinite(swing) || (long ? extreme <= swing : extreme >= swing)) {
-    return { ...res, reason: "structure_broken" };
+  // 2. Hammer / pin bar: long wick into the zone, small body, close in the trend half
+  if (touches(s) && wickToward >= 2 * body && wickToward >= 0.55 * range && wickAway <= 0.3 * range && closeLoc >= 0.5 && holdsMid) {
+    return { pattern: "PIN_BAR", q: clamp01(wickToward / range) };
   }
-  const touchAtr = Math.abs((long ? last.low - e9[n] : e9[n] - last.high) / a);
-  return {
-    ...res, ok: true, reason: undefined, start: c15[breakout].time,
-    extreme, swing, targetLevel: NaN, touchAtr,
-  };
+
+  // 3. EMA rejection: touches the zone and closes back beyond both EMAs with a visible rejection wick
+  if (touches(s) && withTrend && backOutside && wickToward >= 0.3 * range && closeLoc >= MIN_CLOSE_LOCATION) {
+    return { pattern: "EMA_REJECTION", q: 0.5 * closeLoc + 0.5 * clamp01(wickToward / range / 0.6) };
+  }
+
+  // 4. Inside bar: candle inside the previous candle's range, at the zone
+  const pRange = p.high - p.low;
+  if (pRange > 0 && c.high <= p.high && c.low >= p.low && range < pRange && (touches(s) || touches(s - 1)) && holdsMid) {
+    return { pattern: "INSIDE_BAR", q: 0.6 + 0.4 * clamp01(1 - range / pRange) };
+  }
+
+  // 5. Momentum continuation: 2-3 pullback candles, then a strong with-trend candle back beyond the EMAs
+  let against = 0;
+  let touchedRecently = false;
+  for (let i = s - 3; i < s; i++) {
+    if (long ? c5[i].close < c5[i].open : c5[i].close > c5[i].open) against += 1;
+    if (touches(i)) touchedRecently = true;
+  }
+  let avgBody = 0;
+  for (let i = s - 10; i < s; i++) avgBody += Math.abs(c5[i].close - c5[i].open);
+  avgBody /= 10;
+  if (
+    withTrend && backOutside && against >= 2 && (touchedRecently || touches(s)) &&
+    body / range >= 0.6 && avgBody > 0 && body >= 1.3 * avgBody && closeLoc >= 0.7
+  ) {
+    return { pattern: "MOMENTUM", q: clamp01(body / range) };
+  }
+  return null;
 }
 
-/** 5M continuation confirmation after the 15M EMA9 retest; only closed candles are used. */
-export function confirmMomentum5m(c5: Candle[], dir: Dir, S: Settings, ref: { ema21: number; atr: number }): ConfirmResult {
-  const none: ConfirmResult = { ok: false, reason: "no_data", price: 0, low: 0, high: 0, barTs: 0, volRatio: 0, bodyRatio: 0, closeLoc: 0 };
+/**
+ * 5M pullback + rejection + break of structure, on CLOSED candles only.
+ *   signal candle s in {n-1, n-2}: valid rejection pattern after a touch of the EMA 9/15 zone
+ *   entry candle n (last closed): first close beyond the signal candle and the last minor swing
+ */
+export function detectSetup5m(c5: Candle[], dir: Dir, S: Settings): Setup5mResult {
+  const none: Setup5mResult = {
+    ok: false, stage: "none", reason: "no_data", patternQ: 0, price: 0, ema9: 0, ema15: 0, atr: 0, rsi: 50,
+    zoneLevel: 0, distAtr: 99, proxPct: 99, barTs: 0, volRatio: 0, bodyRatio: 0, closeLoc: 0,
+  };
   if (c5.length < BARS_NEEDED["5m"]) return none;
-  const long = dir === "LONG", n = c5.length - 1, last = c5[n], prev = c5[n - 1];
+  const long = dir === "LONG";
+  const E = STRATEGY.ema;
   const closes = c5.map((x) => x.close);
-  const e9 = ema(closes, STRATEGY.ema.fast);
+  const e9 = emaSeries(closes, E.fast);
+  const e15 = emaSeries(closes, E.mid);
+  const n = c5.length - 1;
+  const last = c5[n];
+  const a = atr(c5, STRATEGY.atrPeriod);
+  if (!(a > 0) || !(last.close > 0)) return none;
+  const tol = S.pullback_tol_atr * a;
+  const zoneTop = e9.map((v, i) => Math.max(v, e15[i]) + tol);
+  const zoneBot = e9.map((v, i) => Math.min(v, e15[i]) - tol);
+  const touch = (i: number) => (long ? c5[i].low <= zoneTop[i] : c5[i].high >= zoneBot[i]);
+  // A pullback candle that CLOSES well through the zone breaks the setup
+  const broke = (i: number) =>
+    long ? c5[i].close < Math.min(e9[i], e15[i]) - tol - 1.0 * a : c5[i].close > Math.max(e9[i], e15[i]) + tol + 1.0 * a;
+
   const range = Math.max(last.high - last.low, 1e-12);
-  const bodyRatio = Math.abs(last.close - last.open) / range;
-  const closeLoc = long ? (last.close - last.low) / range : (last.high - last.close) / range;
-  const vSma = volumeSma(c5, STRATEGY.volSmaPeriod);
-  const volRatio = vSma > 0 ? last.volume / vSma : 0;
-  const base: ConfirmResult = { ok: false, price: last.close, low: last.low, high: last.high, barTs: last.time, volRatio, bodyRatio, closeLoc };
-  let priorHigh = -Infinity, priorLow = Infinity;
-  for (let i = Math.max(0, n - 4); i < n; i++) {
-    priorHigh = Math.max(priorHigh, c5[i].high);
-    priorLow = Math.min(priorLow, c5[i].low);
+  const zoneLevel = long ? Math.max(e9[n], e15[n]) : Math.min(e9[n], e15[n]);
+  const dist = long ? Math.max(0, last.low - zoneTop[n]) : Math.max(0, zoneBot[n] - last.high);
+  const base: Setup5mResult = {
+    ok: false, stage: "none", patternQ: 0, price: last.close, ema9: e9[n], ema15: e15[n], atr: a,
+    rsi: rsi(closes, STRATEGY.rsiPeriod), zoneLevel,
+    distAtr: Math.abs(last.close - zoneLevel) <= tol ? 0 : dist / a,
+    proxPct: (Math.abs(last.close - zoneLevel) / last.close) * 100,
+    barTs: last.time, volRatio: 0,
+    bodyRatio: Math.abs(last.close - last.open) / range,
+    closeLoc: long ? (last.close - last.low) / range : (last.high - last.close) / range,
+  };
+
+  const L = Math.max(2, Math.trunc(S.pullback_lookback));
+  // Pullback episode ending at `ref`: latest touch in the window, extended back over contiguous touches
+  const episode = (ref: number): { start: number; ok: boolean } | null => {
+    let j = -1;
+    for (let i = ref; i >= Math.max(1, ref - L + 1); i--) {
+      if (touch(i)) {
+        j = i;
+        break;
+      }
+    }
+    if (j < 0) return null;
+    let start = j;
+    while (start - 1 >= Math.max(1, ref - MAX_RUN_BARS) && touch(start - 1)) start--;
+    for (let i = start; i <= ref; i++) if (broke(i)) return { start, ok: false };
+    return { start, ok: true };
+  };
+  const volAt = (i: number): number => {
+    const P = STRATEGY.volSmaPeriod;
+    if (i - P < 0) return 0;
+    let sum = 0;
+    for (let k = i - P; k < i; k++) sum += c5[k].volume;
+    return sum > 0 ? c5[i].volume / (sum / P) : 0;
+  };
+  const extremeFrom = (from: number, to: number): number => {
+    let x = long ? Infinity : -Infinity;
+    for (let i = from; i <= to; i++) x = long ? Math.min(x, c5[i].low) : Math.max(x, c5[i].high);
+    return x;
+  };
+  const touchAtrOf = (from: number, to: number): number => {
+    const x = extremeFrom(from, to);
+    // signed distance of the deepest point to EMA15 (positive = stopped before EMA15)
+    let best = Infinity;
+    for (let i = from; i <= to; i++) {
+      const d = long ? (x - e15[i]) / a : (e15[i] - x) / a;
+      if (Math.abs(d) < Math.abs(best)) best = d;
+    }
+    return best;
+  };
+
+  // --- Stage 3: confirmed entry on the last closed candle ---------------------------------
+  let failure: Setup5mResult | null = null;
+  for (const s of [n - 1, n - 2]) {
+    const ep = episode(s);
+    if (!ep || !ep.ok) continue;
+    const hit = detectPattern5m(c5, s, dir, zoneTop, zoneBot, e9, e15);
+    if (!hit) continue;
+    const sig = c5[s];
+    // The signal candle must not have been invalidated or already broken before the entry candle
+    let stale = false;
+    for (let i = s + 1; i <= n; i++) {
+      if (long ? c5[i].close < sig.low : c5[i].close > sig.high) stale = true;
+      if (i < n && (long ? c5[i].close > sig.high : c5[i].close < sig.low)) stale = true;
+    }
+    if (stale) continue;
+    let minor = long ? -Infinity : Infinity;
+    for (let i = Math.max(0, n - BOS_BARS); i < n; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
+    const breakLevel = long ? Math.max(minor, sig.high) : Math.min(minor, sig.low);
+    const volRatio = Math.max(volAt(s), volAt(n));
+    const res: Setup5mResult = {
+      ...base, stage: "pattern", pattern: hit.pattern, patternQ: hit.q, breakLevel, start: c5[ep.start].time,
+      extreme: extremeFrom(ep.start, n), touchAtr: touchAtrOf(ep.start, s), volRatio,
+    };
+    const broken = long ? last.close > breakLevel : last.close < breakLevel;
+    if (!broken) {
+      failure ??= { ...res, reason: "no_break" };
+      continue;
+    }
+    const withTrend = long ? last.close > last.open : last.close < last.open;
+    const beyondEmas = long ? last.close > Math.max(e9[n], e15[n]) : last.close < Math.min(e9[n], e15[n]);
+    if (!withTrend || !beyondEmas || base.bodyRatio < MIN_BODY_RATIO * 0.75 || base.closeLoc < 0.5) {
+      failure = { ...res, reason: "candle" };
+      continue;
+    }
+    if (!(volRatio >= S.volume_mult_min)) {
+      failure = { ...res, reason: "volume" };
+      continue;
+    }
+    if (Math.abs(last.close - e9[n]) > CHASE_ATR * a) {
+      failure = { ...res, reason: "extended" };
+      continue;
+    }
+    return { ...res, ok: true, stage: "confirmed", reason: undefined };
   }
-  const broke = long ? last.close > priorHigh : last.close < priorLow;
-  const candleOk = long
-    ? last.close > last.open && last.close > prev.close && last.close > e9 && broke
-    : last.close < last.open && last.close < prev.close && last.close < e9 && broke;
-  if (!candleOk || bodyRatio < MIN_BODY_RATIO || closeLoc < MIN_CLOSE_LOCATION) return { ...base, reason: "candle" };
-  if (!(volRatio >= S.volume_mult_min)) return { ...base, reason: "volume" };
-  // Wider than pullback entry, but still blocks chasing a vertical extension.
-  if (Math.abs(last.close - ref.ema21) > 1.8 * ref.atr) return { ...base, reason: "extended" };
-  return { ...base, ok: true };
+  if (failure && failure.reason !== "no_break") return failure;
+
+  // --- Stage 2: the last closed candle is a signal candle, waiting for the break ----------
+  const epN = episode(n);
+  if (epN && !epN.ok) return { ...base, reason: "structure_broken", start: c5[epN.start].time };
+  if (epN) {
+    const hit = detectPattern5m(c5, n, dir, zoneTop, zoneBot, e9, e15);
+    if (hit) {
+      let minor = long ? -Infinity : Infinity;
+      for (let i = Math.max(0, n - BOS_BARS + 1); i <= n; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
+      return {
+        ...base, stage: "pattern", reason: "no_break", pattern: hit.pattern, patternQ: hit.q, breakLevel: minor,
+        start: c5[epN.start].time, extreme: extremeFrom(epN.start, n), touchAtr: touchAtrOf(epN.start, n),
+        volRatio: volAt(n),
+      };
+    }
+    if (failure) return failure; // pattern earlier, break not yet confirmed
+    return { ...base, stage: "pullback", reason: "no_pattern", start: c5[epN.start].time, extreme: extremeFrom(epN.start, n) };
+  }
+  if (failure) return failure;
+
+  // --- Stage 0: still waiting for price to pull back into the EMA 9/15 zone ---------------
+  return { ...base, reason: "no_pullback" };
 }
 
 export interface SignalRecord {
@@ -1240,8 +1260,7 @@ export interface SignalRecord {
   score: number;
   setup: string;
   atr_pct_15m: number;
-  bias_4h?: string;
-  trend_1h?: string;
+  trend_15m?: string;
   pullback_key?: string;
   status: string;
   created_ts: number;
@@ -1278,37 +1297,33 @@ export function pullbackKey(symbol: string, dir: Dir, start: number): string {
 }
 
 export interface SignalContext {
-  bias4h: BiasResult;
-  trend1h: BiasResult;
+  trend: TrendResult;
   liquidity: number; // discovery score 0..100
 }
 
 /**
- * Score 0..100: 4H trend 15 + 1H trend 15 + pullback quality 20 + 5M candle 15 + volume 15 + RSI 10 + liquidity 5 + stop quality 5
+ * Score 0..100: 15M trend 25 + pattern 20 + EMA zone touch 15 + entry candle 15 + volume 10
+ *               + 5M RSI 5 + liquidity 5 + stop quality 5
  */
-export function scorePullback(
-  dir: Dir,
-  pb: PullbackResult,
-  cf: ConfirmResult,
-  ctx: SignalContext,
-  riskAtr: number,
-  S: Settings
-): number {
-  const touchQ = clamp01(1 - Math.abs((pb.touchAtr ?? 1) - 0.05) / (S.pullback_tol_atr + 0.3));
-  const structQ = clamp01((Math.abs((pb.extreme ?? 0) - (pb.swing ?? 0)) / Math.max(pb.atr, 1e-12)) / 1.0);
-  const pullbackQ = 0.6 * touchQ + 0.4 * structQ;
-  const candleQ = (clamp01((cf.bodyRatio - 0.3) / 0.5) + clamp01((cf.closeLoc - 0.5) / 0.4)) / 2;
-  const volQ = clamp01(0.4 + (0.6 * (cf.volRatio - S.volume_mult_min)) / 1.0);
-  const rsiTarget = dir === "LONG" ? 48 : 52;
-  const rsiQ = clamp01(1 - Math.abs(pb.rsi - rsiTarget) / 25);
-  const stopQ = riskAtr >= 0.8 && riskAtr <= 1.6 ? 1 : riskAtr < 0.8 ? clamp01((riskAtr - 0.4) / 0.4) : clamp01(1 - (riskAtr - 1.6) / 1.4);
+export function scoreSetup(dir: Dir, st: Setup5mResult, ctx: SignalContext, riskAtr: number, S: Settings): number {
+  const pattern = st.pattern ? PATTERN_WEIGHT[st.pattern] * clamp01(st.patternQ) : 0;
+  // Best: the pullback reached EMA15; a wick may pierce it by up to 0.5 ATR without penalty
+  const t = st.touchAtr ?? 1.2;
+  const touchQ = t >= 0 ? clamp01(1 - t / 1.2) : clamp01(1 - (-t - 0.5) / 1.5);
+  const candleQ = (clamp01((st.bodyRatio - 0.3) / 0.5) + clamp01((st.closeLoc - 0.5) / 0.4)) / 2;
+  const volQ = clamp01(0.4 + (0.6 * (st.volRatio - S.volume_mult_min)) / 1.0);
+  const r = st.rsi;
+  const rsiQ = dir === "LONG"
+    ? (r >= 45 && r <= 70 ? 1 : clamp01(1 - Math.min(Math.abs(r - 45), Math.abs(r - 70)) / 15))
+    : (r <= 55 && r >= 30 ? 1 : clamp01(1 - Math.min(Math.abs(r - 55), Math.abs(r - 30)) / 15));
+  const stopQ = riskAtr >= 0.8 && riskAtr <= 2.5 ? 1 : riskAtr < 0.8 ? clamp01((riskAtr - 0.4) / 0.4) : clamp01(1 - (riskAtr - 2.5) / 2);
   const score =
-    15 * ctx.bias4h.strength +
-    15 * ctx.trend1h.strength +
-    20 * pullbackQ +
+    25 * clamp01(ctx.trend.strength) +
+    20 * pattern +
+    15 * touchQ +
     15 * candleQ +
-    15 * volQ +
-    10 * rsiQ +
+    10 * volQ +
+    5 * rsiQ +
     5 * clamp01(ctx.liquidity / 100) +
     5 * stopQ;
   return round1(score);
@@ -1318,34 +1333,24 @@ export type SignalBuild =
   | { sig: SignalRecord; reason?: undefined; score: number }
   | { sig: null; reason: "rr_or_sl" | "low_score"; score: number };
 
-/** Stop-loss from market structure (pullback extreme / confirmation candle) + ATR buffer, take-profit from the risk/reward ratio. */
-export function buildPullbackSignal(
-  symbol: string,
-  dir: Dir,
-  pb: PullbackResult,
-  cf: ConfirmResult,
-  ctx: SignalContext,
-  S: Settings,
-  setupId: string = STRATEGY.id
-): SignalBuild {
+/** SL beyond the pullback swing (+ 5M ATR buffer), TP = entry + risk x min_rr. */
+export function buildSignal(symbol: string, dir: Dir, st: Setup5mResult, ctx: SignalContext, S: Settings): SignalBuild {
   const long = dir === "LONG";
-  const entry = cf.price;
-  const buffer = S.sl_atr_mult * pb.atr;
-  const sl = long ? Math.min(pb.extreme ?? cf.low, cf.low) - buffer : Math.max(pb.extreme ?? cf.high, cf.high) + buffer;
+  const entry = st.price;
+  const a = st.atr;
+  if (!(entry > 0) || !(a > 0) || !st.ok || st.extreme === undefined) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const buffer = S.sl_atr_mult * a;
+  let sl = long ? st.extreme - buffer : st.extreme + buffer;
+  const minRisk = Math.max(MIN_RISK_ATR * a, entry * MIN_RISK_PCT / 100);
+  if ((long ? entry - sl : sl - entry) < minRisk) sl = long ? entry - minRisk : entry + minRisk;
   const risk = long ? entry - sl : sl - entry;
-  if (!(entry > 0) || !(risk > 0) || !Number.isFinite(risk)) return { sig: null, reason: "rr_or_sl", score: 0 };
-  const riskAtr = risk / pb.atr;
-  if (riskAtr < MIN_RISK_ATR || (risk / entry) * 100 > S.max_sl_pct) return { sig: null, reason: "rr_or_sl", score: 0 };
-  const targetRoom = long ? Number(pb.targetLevel) - entry : entry - Number(pb.targetLevel);
-  // If recent opposing structure sits between entry and the required 2R target,
-  // reject the setup instead of pretending that the full target has clear room.
-  if (Number.isFinite(pb.targetLevel) && targetRoom > 0 && targetRoom < risk * S.min_rr) {
+  if (!(risk > 0) || !Number.isFinite(risk) || (risk / entry) * 100 > S.max_sl_pct) {
     return { sig: null, reason: "rr_or_sl", score: 0 };
   }
   const tp = long ? entry + risk * S.min_rr : entry - risk * S.min_rr;
-  const score = scorePullback(dir, pb, cf, ctx, riskAtr, S);
+  if (!(tp > 0)) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const score = scoreSetup(dir, st, ctx, risk / a, S);
   if (score < S.min_score) return { sig: null, reason: "low_score", score };
-  const key = pullbackKey(symbol, dir, pb.start ?? 0);
   return {
     score,
     sig: {
@@ -1357,11 +1362,10 @@ export function buildPullbackSignal(
       tp: round8(tp),
       rr: S.min_rr,
       score,
-      setup: setupId,
-      atr_pct_15m: Math.round(pb.atrPct * 1000) / 1000,
-      bias_4h: ctx.bias4h.bias,
-      trend_1h: ctx.trend1h.bias,
-      pullback_key: key,
+      setup: st.pattern ?? STRATEGY.id,
+      atr_pct_15m: Math.round(ctx.trend.atrPct * 1000) / 1000,
+      trend_15m: ctx.trend.bias,
+      pullback_key: pullbackKey(symbol, dir, st.start ?? 0),
       status: "OPEN",
       created_ts: nowMs(),
       closed_ts: null,
@@ -1389,7 +1393,7 @@ export interface WatchlistRow {
   spread_pct: number | null;
 }
 
-export type SetupCategory = "PULLBACK" | "MOMENTUM" | "NONE";
+export type SetupCategory = "PULLBACK" | EntryPattern | "NONE";
 export type OpportunityState = "READY" | "APPROACHING" | "BUILDING" | "INVALID" | "COOLDOWN" | "SIGNALED";
 
 export interface DiscoveryCoin {
@@ -1410,8 +1414,7 @@ export interface DiscoveryCoin {
   sl_est: number | null;
   tp_est: number | null;
   proximity_pct: number | null;
-  bias_4h: Bias;
-  trend_1h: Bias;
+  trend_15m: Bias;
   rsi_15m: number | null;
   atr_pct_15m: number | null;
   volume_ratio: number | null;
@@ -1419,7 +1422,7 @@ export interface DiscoveryCoin {
   last_eval_ts: number;
 }
 
-export const STATE_VER = 4;
+export const STATE_VER = 5;
 
 export interface DiscoveryState {
   ver?: number;
@@ -1449,8 +1452,7 @@ export interface PriorityWatchlistEntry extends WatchlistRow {
   sl_est: number | null;
   tp_est: number | null;
   proximity_pct: number | null;
-  bias_4h: Bias;
-  trend_1h: Bias;
+  trend_15m: Bias;
   rsi_15m: number | null;
   atr_pct_15m: number | null;
   volume_ratio: number | null;
@@ -1577,8 +1579,7 @@ function _toPriorityEntry(
     sl_est: coin.sl_est,
     tp_est: coin.tp_est,
     proximity_pct: coin.proximity_pct,
-    bias_4h: coin.bias_4h,
-    trend_1h: coin.trend_1h,
+    trend_15m: coin.trend_15m,
     rsi_15m: coin.rsi_15m,
     atr_pct_15m: coin.atr_pct_15m,
     volume_ratio: coin.volume_ratio,
@@ -1709,8 +1710,7 @@ export async function runMarketDiscovery(force = false): Promise<DiscoveryState>
         sl_est: prev?.sl_est ?? null,
         tp_est: prev?.tp_est ?? null,
         proximity_pct: prev?.proximity_pct ?? null,
-        bias_4h: prev?.bias_4h ?? "NEUTRAL",
-        trend_1h: prev?.trend_1h ?? "NEUTRAL",
+        trend_15m: prev?.trend_15m ?? "NEUTRAL",
         rsi_15m: prev?.rsi_15m ?? null,
         atr_pct_15m: prev?.atr_pct_15m ?? null,
         volume_ratio: prev?.volume_ratio ?? null,
@@ -2124,8 +2124,7 @@ function _entryToCoin(item: PriorityWatchlistEntry): DiscoveryCoin {
     sl_est: item.sl_est,
     tp_est: item.tp_est,
     proximity_pct: item.proximity_pct,
-    bias_4h: item.bias_4h,
-    trend_1h: item.trend_1h,
+    trend_15m: item.trend_15m,
     rsi_15m: item.rsi_15m,
     atr_pct_15m: item.atr_pct_15m,
     volume_ratio: item.volume_ratio,
@@ -2133,18 +2132,30 @@ function _entryToCoin(item: PriorityWatchlistEntry): DiscoveryCoin {
   };
 }
 
-/** Ranking score 0..100: trend 30 + pullback proximity 30 + market activity 15 + discovery/liquidity 15 + RSI reset 10. */
-function rankScore(coin: DiscoveryCoin, q4: number, q1: number, distAtr: number, pullbackOk: boolean, rsiOk: boolean): number {
-  const trend = ((q4 + q1) / 2) * 30;
-  const prox = pullbackOk ? 30 : 30 * Math.max(0, 1 - distAtr / 4);
+/** Ranking score 0..100: 15M trend 35 + closeness to the 5M EMA 9/15 zone 35 + market activity 15 + discovery/liquidity 15. */
+function rankScore(coin: DiscoveryCoin, trendStrength: number, st: Setup5mResult): number {
+  const trend = clamp01(trendStrength) * 35;
+  const prox = st.stage === "pattern" || st.stage === "confirmed"
+    ? 35
+    : st.stage === "pullback"
+      ? 30
+      : 35 * Math.max(0, 1 - st.distAtr / 4);
   const activity = Math.min(15, Math.abs(coin.change_pct) / 8 * 15);
   const discovery = Math.min(15, coin.discovery_score * 0.15);
-  return Math.round(Math.min(100, trend + prox + activity + discovery + (rsiOk ? 10 : 0)) * 10) / 10;
+  return Math.round(Math.min(100, trend + prox + activity + discovery) * 10) / 10;
 }
 
+const PATTERN_LABEL: Record<EntryPattern, string> = {
+  EMA_REJECTION: "EMA rejection",
+  ENGULFING: "engulfing",
+  PIN_BAR: "pin bar",
+  INSIDE_BAR: "inside bar",
+  MOMENTUM: "momentum candle",
+};
+
 /**
- * mode "rank": 4H -> 1H -> 15M only (cheap, used to rank the 100-coin pool every 15 minutes)
- * mode "full": adds the 5M confirmation candle and builds the signal (used on every 5M close for the shortlist)
+ * mode "rank": 15M trend + 5M pullback state (used to rank the pool every few minutes, never signals)
+ * mode "full": same pass, and builds the signal when the last closed 5M candle confirmed the entry
  */
 export async function evaluateCoin(
   base: DiscoveryCoin,
@@ -2180,22 +2191,16 @@ export async function evaluateCoin(
     return done();
   }
 
-  // 4H: overall market direction
-  const c4 = await closedCandles(sym, "4h", FETCH_LIMIT["4h"]);
-  if (c4.length < BARS_NEEDED["4h"] || hasGap(c4, _INTERVAL_MS["4h"])) return invalid("missing 4H candles", "data", 0.1);
-  const b4 = marketBias4h(c4);
-  coin.bias_4h = b4.bias;
-
-  // 1H: trend confirmation. A neutral 4H is not an automatic rejection when 1H is
-  // clearly aligned; the 15M structure and 5M breakout still have to confirm it.
-  const c1 = await closedCandles(sym, "1h", FETCH_LIMIT["1h"]);
-  if (c1.length < BARS_NEEDED["1h"] || hasGap(c1, _INTERVAL_MS["1h"])) return invalid("missing 1H candles", "data", 0.1);
-  const t1 = trendBias1h(c1);
-  coin.trend_1h = t1.bias;
-  if (t1.bias === "NEUTRAL") return invalid("1H trend not confirmed", "trend_1h", 0.2);
-  const dir: Dir = b4.bias === "NEUTRAL" ? t1.bias : b4.bias;
-  if (b4.bias !== "NEUTRAL" && t1.bias !== dir) return invalid(`1H does not confirm ${dir}`, "trend_1h", 0.25);
-  if (b4.bias === "NEUTRAL" && t1.strength < 0.35) return invalid("4H neutral and 1H trend too weak", "trend_4h", 0.2);
+  // 15M: trend direction (EMA200 + EMA9/EMA15). Never trade against it.
+  const c15 = await closedCandles(sym, "15m", FETCH_LIMIT["15m"]);
+  if (c15.length < BARS_NEEDED["15m"] || hasGap(c15, _INTERVAL_MS["15m"])) return invalid("missing 15M candles", "data", 0.1);
+  const tr = trend15m(c15);
+  coin.price = tr.price;
+  coin.trend_15m = tr.bias;
+  coin.rsi_15m = round1(tr.rsi);
+  coin.atr_pct_15m = Math.round(tr.atrPct * 1000) / 1000;
+  if (tr.bias === "NEUTRAL") return invalid(tr.reason || "15M trend not aligned", "trend_15m", 0.2);
+  const dir: Dir = tr.bias;
   coin.setup_bias = dir;
 
   const frPct = (ctx.funding.get(sym) ?? coin.funding_rate_pct / 100) * 100;
@@ -2203,99 +2208,92 @@ export async function evaluateCoin(
   if ((dir === "LONG" && frPct > S.max_funding_rate_pct) || (dir === "SHORT" && frPct < -S.max_funding_rate_pct)) {
     return invalid(`funding crowded (${frPct.toFixed(3)}%)`, "funding", 0.25);
   }
-
-  // 15M setup selection: classic EMA pullback first, momentum continuation second.
-  const c15 = await closedCandles(sym, "15m", FETCH_LIMIT["15m"]);
-  if (c15.length < BARS_NEEDED["15m"] || hasGap(c15, _INTERVAL_MS["15m"])) return invalid("missing 15M candles", "data", 0.1);
-  const pb = detectPullback15m(c15, dir, S);
-  coin.price = c15[c15.length - 1].close;
-  coin.rsi_15m = Math.round(pb.rsi * 10) / 10;
-  coin.atr_pct_15m = Math.round(pb.atrPct * 1000) / 1000;
-  if (pb.atrPct < S.min_atr_pct_15m || pb.atrPct > S.max_atr_pct_15m) {
-    return invalid(`15m volatility unsuitable (ATR ${pb.atrPct.toFixed(2)}%)`, "volatility", 0.25);
+  if (tr.atrPct < S.min_atr_pct_15m || tr.atrPct > S.max_atr_pct_15m) {
+    return invalid(`15m volatility unsuitable (ATR ${tr.atrPct.toFixed(2)}%)`, "volatility", 0.25);
   }
 
-  let activeSetup: "PULLBACK" | "MOMENTUM" | null = null;
-  let setupData: PullbackResult = pb;
-  if (pb.ok && pb.rsiOk) {
-    activeSetup = "PULLBACK";
-  } else {
-    const momentum = detectMomentum15m(c15, dir);
-    if (momentum.ok && momentum.rsiOk) {
-      activeSetup = "MOMENTUM";
-      setupData = momentum;
-    }
-  }
-
-  if (!activeSetup) {
-    if (pb.reason === "structure_broken") return invalid("pullback broke the structure", "structure", 0.3);
-    if (pb.reason === "trend_15m" && !detectMomentum15m(c15, dir).ok) return invalid("15m trend not aligned for either setup", "structure", 0.25);
-    coin.setup_type = "NONE";
-    coin.setup_state = "BUILDING";
-    coin.entry_level = null;
-    coin.sl_est = null;
-    coin.tp_est = null;
-    coin.proximity_pct = null;
-    coin.opportunity_score = rankScore(coin, b4.strength, t1.strength, pb.distAtr, false, pb.rsiOk);
-    coin.invalid_reason = pb.reason === "no_pullback"
-      ? "waiting for EMA21 pullback or momentum breakout retest"
-      : `waiting for setup quality (RSI ${pb.rsi.toFixed(1)})`;
-    count("pullback");
-    return done();
-  }
-
-  coin.setup_type = activeSetup;
-  coin.entry_level = round8(setupData.ema21);
-  coin.proximity_pct = Math.round(setupData.proxPct * 1000) / 1000;
-  coin.sl_est = null;
-  coin.tp_est = null;
-  coin.opportunity_score = rankScore(coin, b4.strength, t1.strength, setupData.distAtr, true, setupData.rsiOk);
-  if (mode === "rank") {
-    coin.setup_state = "APPROACHING";
-    coin.invalid_reason = activeSetup === "MOMENTUM" ? "momentum retest found; waiting for 5M confirmation" : "pullback found; waiting for 5M confirmation";
-    return done();
-  }
-
-  // 5M confirmation is selected by setup type; both use the same risk and RR engine.
+  // 5M: pullback into the EMA 9/15 zone -> rejection pattern -> break of structure on a CLOSED candle
   const c5 = await closedCandles(sym, "5m", FETCH_LIMIT["5m"]);
   if (c5.length < BARS_NEEDED["5m"] || hasGap(c5, _INTERVAL_MS["5m"])) return invalid("missing 5M candles", "data", 0.1);
-  const cf = activeSetup === "MOMENTUM"
-    ? confirmMomentum5m(c5, dir, S, { ema21: setupData.ema21, atr: setupData.atr })
-    : confirmEntry5m(c5, dir, S, { ema21: setupData.ema21, atr: setupData.atr });
-  coin.price = cf.price;
-  coin.volume_ratio = Math.round(cf.volRatio * 100) / 100;
-  coin.setup_state = "APPROACHING";
-  if (!cf.ok) {
-    count(cf.reason === "volume" ? "volume" : cf.reason === "extended" ? "pullback" : "confirm_5m");
-    coin.invalid_reason = `waiting for 5M ${activeSetup === "MOMENTUM" ? "momentum" : "pullback"} confirmation (${cf.reason})`;
-    return done(null, cf.barTs);
+  const st = detectSetup5m(c5, dir, S);
+  coin.price = st.price;
+  coin.volume_ratio = Math.round(st.volRatio * 100) / 100;
+  coin.setup_type = st.pattern ?? "PULLBACK";
+  coin.entry_level = round8(st.breakLevel ?? st.zoneLevel);
+  coin.proximity_pct = Math.round(st.proxPct * 1000) / 1000;
+  coin.sl_est = null;
+  coin.tp_est = null;
+  coin.opportunity_score = rankScore(coin, tr.strength, st);
+  const pat = st.pattern ? PATTERN_LABEL[st.pattern] : "";
+  const brk = st.breakLevel !== undefined ? fmtPx(st.breakLevel) : "";
+  const side = dir === "LONG" ? "above" : "below";
+
+  if (!st.ok) {
+    switch (st.reason) {
+      case "structure_broken":
+        count("structure");
+        coin.setup_state = "BUILDING";
+        coin.invalid_reason = "pullback closed through the EMA 9/15 zone; waiting for a new pullback";
+        break;
+      case "no_pullback":
+        count("pullback");
+        coin.setup_state = "BUILDING";
+        coin.invalid_reason = "waiting for pullback to 5M EMA 9/15";
+        break;
+      case "no_pattern":
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = "in EMA 9/15 zone; waiting for a rejection candle";
+        break;
+      case "no_break":
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} formed; waiting for a 5M close ${side} ${brk}`;
+        break;
+      case "volume":
+        count("volume");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break without volume`;
+        break;
+      case "extended":
+        count("pullback");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break too far from EMA9 (no chasing)`;
+        break;
+      default:
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break candle too weak`;
+    }
+    return done(null, st.barTs);
   }
 
-  const key = pullbackKey(sym, dir, setupData.start ?? 0);
+  coin.setup_state = "APPROACHING";
+  if (mode === "rank") {
+    coin.invalid_reason = `${pat} confirmed on 5M close; signal on the next scan`;
+    return done(null, st.barTs);
+  }
+
+  const key = pullbackKey(sym, dir, st.start ?? 0);
   if (pullbackSeen(key)) {
     count("duplicate");
     coin.setup_state = "SIGNALED";
-    coin.invalid_reason = "this setup already produced a signal";
-    return done(null, cf.barTs);
+    coin.invalid_reason = "this pullback already produced a signal";
+    return done(null, st.barTs);
   }
 
-  const built = buildPullbackSignal(
-    sym, dir, setupData, cf,
-    { bias4h: b4, trend1h: t1, liquidity: coin.discovery_score },
-    S,
-    activeSetup === "MOMENTUM" ? "MOMENTUM_CONTINUATION" : STRATEGY.id,
-  );
+  const built = buildSignal(sym, dir, st, { trend: tr, liquidity: coin.discovery_score }, S);
   if (!built.sig) {
     count(built.reason);
     coin.invalid_reason = built.reason === "low_score" ? `score ${built.score} < ${S.min_score}` : "stop-loss/risk not acceptable";
-    return done(null, cf.barTs);
+    return done(null, st.barTs);
   }
   coin.setup_state = "READY";
   coin.opportunity_score = built.sig.score;
   coin.entry_level = built.sig.entry;
   coin.sl_est = built.sig.sl;
   coin.tp_est = built.sig.tp;
-  return done(built.sig, cf.barTs);
+  return done(built.sig, st.barTs);
 }
 
 function _topN(S: Settings): number {
@@ -2309,7 +2307,7 @@ async function _fundingMap(): Promise<Map<string, number>> {
   return fundingMap;
 }
 
-/** Every 15 minutes: rank the whole pool (cheap 4H/1H/15M pass) and keep the best coins as the Priority Watchlist. */
+/** Every 15 minutes: rank the whole pool (15M trend + 5M pullback state) and keep the best coins as the Priority Watchlist. */
 export async function reevaluatePool(force = false, rejected?: ScanFunnelStats["rejected"]): Promise<PriorityWatchlistEntry[]> {
   if (_reevalRunning) return WATCHLIST_STATE.items;
   const S = getSettings();
@@ -3700,13 +3698,13 @@ export async function runFullDiagnostics(liveProbe = false) {
     });
   }
 
-  // 4. Hybrid EMA strategy configuration sanity check (Pullback + Momentum)
+  // 4. EMA 9/15/200 strategy configuration sanity check
   const cfgOk = S.min_rr >= 1 && S.min_score >= 0 && S.priority_watchlist_size <= S.discovery_pool_size;
   checks.push({
     name: "Scanner & Strategy Config",
     ok: cfgOk,
     detail: cfgOk
-      ? `${STRATEGY.label} · 4H→1H→15M→5M · score>=${S.min_score} · R:R>=${S.min_rr} · pool ${S.discovery_pool_size} → shortlist ${S.priority_watchlist_size}`
+      ? `${STRATEGY.label} · 15M→5M · score>=${S.min_score} · R:R>=${S.min_rr} · pool ${S.discovery_pool_size} → shortlist ${S.priority_watchlist_size}`
       : "Invalid strategy configuration (check min R:R, score and pool/shortlist sizes)",
   });
 
