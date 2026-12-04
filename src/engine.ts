@@ -780,7 +780,7 @@ export interface Candle {
 }
 
 const _UNIVERSE_CACHE = { ts: 0, symbols: new Set<string>() };
-const _KLINE_CACHE = new Map<string, { ts: number; candles: Candle[] }>();
+const _KLINE_CACHE = new Map<string, { ts: number; candles: Candle[]; ws?: boolean }>();
 const _KLINE_TTL: Record<string, number> = { "1m": 15, "5m": 45, "15m": 120, "1h": 300, "4h": 600, "1d": 1800 };
 export const _INTERVAL_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 
@@ -822,7 +822,17 @@ export async function fetchKlines(symbol: string, interval: string, limit = 150)
   const ttl = _KLINE_TTL[interval] ?? 60;
   const nowSec = Date.now() / 1000;
   const cached = _KLINE_CACHE.get(key);
-  if (cached && nowSec - cached.ts < ttl && cached.candles.length >= limit) {
+  // WebSocket-fed cache: valid while the stream is up and already holds the latest closed candle
+  if (cached?.ws && WS.connected && WS.subs.has(`${symbol.toLowerCase()}@kline_${interval}`) && cached.candles.length >= limit) {
+    const ivMs = _INTERVAL_MS[interval] ?? 60_000;
+    const latestClosed = Math.floor(Date.now() / ivMs) * ivMs - ivMs;
+    const lastT = cached.candles[cached.candles.length - 1].time;
+    if (lastT >= latestClosed) return cached.candles.slice(-limit);
+    if (Date.now() - (latestClosed + ivMs) < 4_000 && (await _awaitWsKline(key, latestClosed))) {
+      return _KLINE_CACHE.get(key)!.candles.slice(-limit);
+    }
+  }
+  if (cached && !cached.ws && nowSec - cached.ts < ttl && cached.candles.length >= limit) {
     // A candle that was still forming when cached must not be reused once it has closed
     const lastC = cached.candles[cached.candles.length - 1];
     const closeAt = lastC ? lastC.time + (_INTERVAL_MS[interval] ?? 60_000) : 0;
@@ -852,6 +862,235 @@ export async function closedCandles(symbol: string, interval: string, limit = 15
     return k.slice(0, -1);
   }
   return k;
+}
+
+// ---------------------------------------------------------------------------
+// Binance WebSocket market data (does not count against the REST request weight)
+//   !ticker@arr          24h tickers of every symbol      -> tickersCached / getBtc / watchlist
+//   !markPrice@arr@1s    mark price + funding every 1s    -> allMarkPricesCached / signals
+//   <sym>@kline_5m/15m   closed candles of the scan pool  -> closedCandles (REST only for the first seed)
+//   <sym>@kline_1m       open-signal symbols               -> SL/TP wick checks
+// REST stays as the fallback whenever the stream is down or stale.
+// ---------------------------------------------------------------------------
+interface WsLike {
+  readyState: number;
+  send(data: string): void;
+  close(): void;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+}
+
+const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/stream";
+const WS_FRESH_MS = 5_000;
+const WS_KLINE_KEEP = 500;
+
+export const WS = {
+  sock: null as WsLike | null,
+  connected: false,
+  started: false,
+  lastMsg: 0,
+  tickerTs: 0,
+  markTs: 0,
+  reconnects: 0,
+  tickers: new Map<string, any>(),
+  marks: new Map<string, { markPrice: number; fundingRate: number }>(),
+  m1: new Map<string, Map<number, { high: number; low: number }>>(),
+  subs: new Set<string>(),
+  nextId: 1,
+};
+
+export function wsTickersFresh(): boolean {
+  return WS.connected && Date.now() - WS.tickerTs < WS_FRESH_MS && WS.tickers.size > 50;
+}
+export function wsMarksFresh(): boolean {
+  return WS.connected && Date.now() - WS.markTs < WS_FRESH_MS && WS.marks.size > 50;
+}
+
+/** Live mark price from the stream, or null when the stream is stale. */
+export function wsMark(symbol: string): number | null {
+  if (!wsMarksFresh()) return null;
+  const m = WS.marks.get(symbol)?.markPrice;
+  return m && m > 0 ? m : null;
+}
+
+function _wsOnKline(k: any): void {
+  const sym = String(k.s || "");
+  const iv = String(k.i || "");
+  const t = Number(k.t);
+  const c: Candle = {
+    time: t,
+    open: Number(k.o),
+    high: Number(k.h),
+    low: Number(k.l),
+    close: Number(k.c),
+    volume: Number(k.v),
+  };
+  if (iv === "1m") {
+    let m = WS.m1.get(sym);
+    if (!m) WS.m1.set(sym, (m = new Map()));
+    m.set(t, { high: c.high, low: c.low });
+    if (m.size > 180) for (const key of [...m.keys()].sort((a, b) => a - b).slice(0, m.size - 180)) m.delete(key);
+    return;
+  }
+  if (!k.x) return; // only closed candles go into the scan cache
+  const key = `${sym}:${iv}`;
+  const entry = _KLINE_CACHE.get(key);
+  if (!entry || !entry.candles.length) return; // seeded by REST on first use
+  const ivMs = _INTERVAL_MS[iv] ?? 300_000;
+  const candles = entry.candles.filter((x) => x.time < t); // drop the forming candle from the REST seed
+  const last = candles[candles.length - 1];
+  if (!last || last.time !== t - ivMs) {
+    _KLINE_CACHE.delete(key); // gap: let REST reseed
+    return;
+  }
+  candles.push(c);
+  if (candles.length > WS_KLINE_KEEP) candles.splice(0, candles.length - WS_KLINE_KEEP);
+  _KLINE_CACHE.set(key, { ts: Date.now() / 1000, candles, ws: true });
+}
+
+function _wsOnMessage(raw: unknown): void {
+  WS.lastMsg = Date.now();
+  let msg: any;
+  try {
+    msg = JSON.parse(typeof raw === "string" ? raw : String(raw));
+  } catch {
+    return;
+  }
+  const stream = String(msg?.stream || "");
+  const data = msg?.data;
+  if (!data) return;
+  if (stream === "!ticker@arr" && Array.isArray(data)) {
+    for (const t of data) {
+      const sym = String(t.s || "");
+      if (!sym) continue;
+      const prev = WS.tickers.get(sym) || { symbol: sym };
+      WS.tickers.set(sym, {
+        ...prev,
+        symbol: sym,
+        lastPrice: t.c,
+        openPrice: t.o,
+        highPrice: t.h,
+        lowPrice: t.l,
+        volume: t.v,
+        quoteVolume: t.q,
+        priceChange: t.p,
+        priceChangePercent: t.P,
+        weightedAvgPrice: t.w,
+        count: t.n,
+        closeTime: t.C,
+      });
+    }
+    WS.tickerTs = Date.now();
+  } else if (stream.startsWith("!markPrice@arr") && Array.isArray(data)) {
+    for (const r of data) {
+      if (!r?.s) continue;
+      WS.marks.set(String(r.s), { markPrice: Number(r.p || 0), fundingRate: Number(r.r || 0) });
+    }
+    WS.markTs = Date.now();
+  } else if (data.e === "kline" && data.k) {
+    _wsOnKline(data.k);
+  }
+}
+
+async function _wsSend(method: "SUBSCRIBE" | "UNSUBSCRIBE", params: string[]): Promise<void> {
+  for (let i = 0; i < params.length; i += 50) {
+    const sock = WS.sock;
+    if (!sock || !WS.connected) return;
+    try {
+      sock.send(JSON.stringify({ method, params: params.slice(i, i + 50), id: WS.nextId++ }));
+    } catch {
+      return;
+    }
+    await sleep(300); // Binance allows 10 incoming messages per second
+  }
+}
+
+/** Keep kline subscriptions in sync with the scan pool (5m/15m) and open signals (1m). */
+export async function syncMarketStreams(): Promise<void> {
+  const want = new Set<string>();
+  for (const c of DISCOVERY_STATE.pool) {
+    const s = c.symbol.toLowerCase();
+    want.add(`${s}@kline_5m`);
+    want.add(`${s}@kline_15m`);
+  }
+  for (const s of openSignals()) want.add(`${s.symbol.toLowerCase()}@kline_1m`);
+  if (!WS.connected) return;
+  const add = [...want].filter((x) => !WS.subs.has(x));
+  const del = [...WS.subs].filter((x) => !want.has(x));
+  for (const x of add) WS.subs.add(x);
+  for (const x of del) WS.subs.delete(x);
+  if (del.length) await _wsSend("UNSUBSCRIBE", del);
+  if (add.length) await _wsSend("SUBSCRIBE", add);
+}
+
+function _wsConnect(): void {
+  const Ctor = (globalThis as any).WebSocket;
+  if (typeof Ctor !== "function") {
+    log.warning("[WS] WebSocket not available in this Node version; using REST only");
+    return;
+  }
+  let sock: WsLike;
+  try {
+    sock = new Ctor(`${WS_URL}?streams=!ticker@arr/!markPrice@arr@1s`) as WsLike;
+  } catch (e) {
+    log.warning("[WS] connect failed:", e instanceof Error ? e.message : e);
+    setTimeout(_wsConnect, 15_000);
+    return;
+  }
+  WS.sock = sock;
+  sock.onopen = () => {
+    WS.connected = true;
+    WS.lastMsg = Date.now();
+    WS.subs.clear();
+    log.info(`[WS] connected to Binance market stream${WS.reconnects ? ` (reconnect #${WS.reconnects})` : ""}`);
+    void syncMarketStreams();
+  };
+  sock.onmessage = (ev) => _wsOnMessage(ev.data);
+  sock.onerror = () => {
+    // onclose follows and schedules the reconnect
+  };
+  sock.onclose = () => {
+    const was = WS.connected;
+    WS.connected = false;
+    WS.sock = null;
+    WS.subs.clear();
+    WS.reconnects += 1;
+    const delay = Math.min(60_000, 3_000 * Math.min(WS.reconnects, 20));
+    if (was) log.warning(`[WS] disconnected; reconnecting in ${Math.round(delay / 1000)}s (REST fallback meanwhile)`);
+    setTimeout(_wsConnect, delay);
+  };
+}
+
+/** Start the market stream once; a watchdog reconnects a silent socket and keeps subscriptions in sync. */
+export function startMarketStream(): void {
+  if (WS.started) return;
+  WS.started = true;
+  _wsConnect();
+  setInterval(() => {
+    if (WS.connected && Date.now() - WS.lastMsg > 30_000) {
+      log.warning("[WS] no data for 30s; reconnecting");
+      try {
+        WS.sock?.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (WS.connected) void syncMarketStreams();
+    if (WS.reconnects > 0 && WS.connected) WS.reconnects = 0;
+  }, 15_000);
+}
+
+/** After a candle closes, wait briefly for the stream to deliver it instead of paying a REST request. */
+async function _awaitWsKline(key: string, expectTime: number): Promise<boolean> {
+  for (let i = 0; i < 12; i++) {
+    const e = _KLINE_CACHE.get(key);
+    if (e?.ws && e.candles[e.candles.length - 1]?.time >= expectTime) return true;
+    if (!WS.connected) return false;
+    await sleep(250);
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1517,6 +1756,7 @@ export async function tickersCached(ttl = 10): Promise<any[]> {
   if (nowSec - _TICKER_CACHE.ts < ttl && _TICKER_CACHE.rows.length > 0) {
     return _TICKER_CACHE.rows;
   }
+  if (wsTickersFresh()) return [...WS.tickers.values()];
   if (_TICKER_CACHE.pending) return _TICKER_CACHE.pending;
   _TICKER_CACHE.pending = (async () => {
     try {
@@ -1542,6 +1782,7 @@ export async function allMarkPricesCached(
   if (nowSec - _MARK_CACHE.ts < ttl && _MARK_CACHE.map.size > 0) {
     return _MARK_CACHE.map;
   }
+  if (wsMarksFresh()) return WS.marks;
   if (_MARK_PENDING) return _MARK_PENDING;
   _MARK_PENDING = (async () => {
     try {
@@ -1883,6 +2124,7 @@ export function addSignal(sig: SignalRecord): void {
     STATE.signals = STATE.signals.slice(-500);
   }
   saveJson(F_SIGNALS, STATE.signals);
+  void syncMarketStreams(); // start the 1m stream for SL/TP checks right away
   _notify(`🚨 New signal ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
   if (sig.auto_trade) {
     void _executeTrade(sig);
@@ -2008,21 +2250,35 @@ async function _closePriceCheck(): Promise<void> {
 
 const _WICK_FROM = new Map<string, number>();
 
+const _WICK_REST_TS = new Map<string, number>();
+
 async function _wickCheck(s: SignalRecord): Promise<void> {
   // Skip the candle the signal was created in: part of it happened before entry
   const firstFull = Math.floor(Number(s.created_ts) / 60_000) * 60_000 + 60_000;
   const from = Math.max(firstFull, _WICK_FROM.get(s.id) ?? 0);
   if (nowMs() < from) return;
   let rows: any[];
-  try {
-    rows = await MARKET.request<any[]>(
+  const m1 = WS.connected && WS.subs.has(`${s.symbol.toLowerCase()}@kline_1m`) ? WS.m1.get(s.symbol) : undefined;
+  const m1Start = m1 && m1.size ? Math.min(...m1.keys()) : Infinity;
+  if (m1 && m1Start <= from) {
+    // Stream covers every minute since `from`: no REST request needed
+    rows = [...m1.entries()]
+      .filter(([t]) => t >= from)
+      .sort((a, b) => a[0] - b[0])
+      .map(([t, v]) => [t, 0, v.high, v.low]);
+  } else {
+    if (nowMs() - (_WICK_REST_TS.get(s.id) ?? 0) < 15_000) return;
+    _WICK_REST_TS.set(s.id, nowMs());
+    try {
+      rows = await MARKET.request<any[]>(
       "GET",
       "/fapi/v1/klines",
       { symbol: s.symbol, interval: "1m", startTime: from, limit: 1000 },
       { retries: 0, timeout: 6 }
     );
-  } catch {
-    return;
+    } catch {
+      return;
+    }
   }
   if (!Array.isArray(rows)) return;
   const long_ = s.direction === "LONG";
@@ -2056,8 +2312,7 @@ async function _wickCheck(s: SignalRecord): Promise<void> {
 async function _refreshEntry(cand: SignalRecord, S: Settings): Promise<SignalRecord | null> {
   let mark: number;
   try {
-    const mp = await MARKET.markPrice(cand.symbol);
-    mark = Number(mp.markPrice);
+    mark = wsMark(cand.symbol) ?? Number((await MARKET.markPrice(cand.symbol)).markPrice);
   } catch (e) {
     log.debug("mark price", cand.symbol, e instanceof Error ? e.message : e);
     return null;
@@ -2670,6 +2925,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
 }
 
 export async function scanLoop(): Promise<void> {
+  startMarketStream();
   // Initial boot run
   if (RT.scanning) {
     await scanOnce(true).catch((e) => log.error("initial scan:", e));
@@ -3606,7 +3862,8 @@ export async function getBtc() {
     return _BTC_CACHE.data;
   }
   try {
-    const t = await MARKET.request<any>("GET", "/fapi/v1/ticker/24hr", { symbol: "BTCUSDT" });
+    const wsT = wsTickersFresh() ? WS.tickers.get("BTCUSDT") : null;
+    const t = wsT ?? (await MARKET.request<any>("GET", "/fapi/v1/ticker/24hr", { symbol: "BTCUSDT" }));
     const price = Number(t.lastPrice);
     const high = Number(t.highPrice);
     const low = Number(t.lowPrice);
