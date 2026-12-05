@@ -3596,8 +3596,8 @@ function _detachAutoTrade(s: SignalRecord, why: string): void {
   log.info("auto-trade detached", s.symbol, why);
   recordDiagnostic("binance", "warn", `Auto-trade detached (${why}); signal stays open`, s.symbol);
   notifyAdmin(
-    `ℹ️ ${escHtml(stripUsdt(s.symbol))}: your Binance position ended (${escHtml(why)}). ` +
-      `The signal stays open for users and will close at TP/SL.`
+    `ℹ️ ${escHtml(stripUsdt(s.symbol))}: your Binance position was closed before TP/SL ` +
+      `(${escHtml(why)}). The signal stays open for users and will close at TP/SL.`
   );
   emitUpdate("signal_update");
 }
@@ -3608,6 +3608,45 @@ async function _lastPrice(client: BinanceFuturesClient, s: SignalRecord): Promis
   } catch {
     return Number(s.entry);
   }
+}
+
+/** TP/SL touched by any 1m candle since the signal opened (same data the chart shows). */
+async function _wickOutcome(s: SignalRecord, price: number): Promise<"TP" | "SL" | null> {
+  const from = Math.floor(Number(s.created_ts) / 60_000) * 60_000;
+  let rows: any[] = [];
+  const m1 = WS.connected ? WS.m1.get(s.symbol) : undefined;
+  const m1Start = m1 && m1.size ? Math.min(...m1.keys()) : Infinity;
+  if (m1 && m1Start <= from) {
+    rows = [...m1.entries()].filter(([t]) => t >= from).map(([t, v]) => [t, 0, v.high, v.low]);
+  } else {
+    try {
+      rows = await MARKET.request<any[]>(
+        "GET",
+        "/fapi/v1/klines",
+        { symbol: s.symbol, interval: "1m", startTime: from, limit: 1000 },
+        { retries: 0, timeout: 6 }
+      );
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(rows)) return null;
+  const long_ = s.direction === "LONG";
+  let tp = false;
+  let sl = false;
+  for (const r of rows) {
+    const high = Number(r[2]);
+    const low = Number(r[3]);
+    if (long_ ? high >= s.tp : low <= s.tp) tp = true;
+    if (long_ ? low <= s.sl : high >= s.sl) sl = true;
+  }
+  if (tp && !sl) return "TP";
+  if (sl && !tp) return "SL";
+  if (tp && sl) {
+    // Both touched: the exchange position is the truth, use the price it ended near
+    return Math.abs(price - s.tp) <= Math.abs(price - s.sl) ? "TP" : "SL";
+  }
+  return null;
 }
 
 async function _reconcileSignal(s: SignalRecord): Promise<void> {
@@ -3659,10 +3698,12 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
     return;
   }
   if (qty <= 0) {
+    // Position gone with no algo hit seen. Most often the bot's own TP/SL filled but Binance
+    // returned no fill price, so check price first and then the 1m wicks since the signal opened.
     const px = await _lastPrice(client, s);
-    const out = outcomeFromPrice(s.direction, s.sl, s.tp, px);
+    const out = outcomeFromPrice(s.direction, s.sl, s.tp, px) ?? (await _wickOutcome(s, px));
     if (out) {
-      closeSignal(s.id, out, out === "TP" ? Number(s.tp) : Number(s.sl), "(position gone, price past level)");
+      closeSignal(s.id, out, out === "TP" ? Number(s.tp) : Number(s.sl), "(position gone, level reached)");
     } else {
       _detachAutoTrade(s, "position closed on exchange");
     }
