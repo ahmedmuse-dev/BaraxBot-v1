@@ -271,6 +271,7 @@
   .u-foot{gap:6px;}
   .u-foot .ib{width:30px;height:30px;border-radius:9px;padding:0;}
   .u-wr{display:flex;align-items:center;gap:8px;margin-top:6px;}
+  .u-tc{flex:none;font-style:normal;font-size:10.5px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--green);background:rgba(182,242,60,.10);border:1px solid rgba(182,242,60,.28);padding:1px 7px;border-radius:99px;line-height:1.5;white-space:nowrap;}
   .u-wr .bar{flex:1;height:6px;border-radius:99px;background:rgba(157,176,143,.14);overflow:hidden;}
   .u-wr .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#8FDC1F,#B6F23C);box-shadow:0 0 8px rgba(182,242,60,.35);}
   .u-wr .bar i.lo{background:linear-gradient(90deg,#ff5d73,#ff8a5c);box-shadow:none;}
@@ -1064,7 +1065,7 @@ async function renderUsers(m) {
       const on = u.auto_enabled && u.has_keys;
       return `<div class="ucard approved">
         <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-          <div class="u-id"><b>${esc(nm)}</b><small>${idLine}</small><div class="u-wr"><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div></div>
+          <div class="u-id"><b>${esc(nm)}</b><small>${idLine}</small><div class="u-wr"><em class="u-tc" title="Trades">${u.trades || 0} ${Number(u.trades) === 1 ? 'trade' : 'trades'}</em><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div></div>
           <div class="u-pnl ${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}<small>USDT</small></div></div>
         <div class="u-foot">
           <span class="u-tag ok">${ic('shield','sm')}Admin</span>
@@ -1075,7 +1076,7 @@ async function renderUsers(m) {
     if (ap) {
       const w = wr != null ? Math.max(0, Math.min(100, Number(wr))) : 0;
       const sub = `${idLine}`;
-      const wrBar = `<div class="u-wr"><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div>`;
+      const wrBar = `<div class="u-wr"><em class="u-tc" title="Trades">${u.trades || 0} ${Number(u.trades) === 1 ? 'trade' : 'trades'}</em><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div>`;
       return `<div class="ucard approved">
         <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
           <div class="u-id"><b>${esc(nm)}</b><small>${sub}</small>${wrBar}</div>
