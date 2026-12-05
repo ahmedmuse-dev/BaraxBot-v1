@@ -419,6 +419,16 @@ async function reconcileLoop(): Promise<void> {
 }
 
 // ---- views / stats --------------------------------------------------------
+/** Admin "Delete signals data": wipe every user's trade history. Open/in-flight trades are kept
+ *  because they are real positions still being managed (their SL/TP must keep working). */
+export function resetExecutions(): { deleted: number; kept: number } {
+  const keep = EXECS.filter((x) => x.status === "OPEN" || x.status === "PENDING");
+  const deleted = EXECS.length - keep.length;
+  EXECS = keep;
+  saveExecs();
+  return { deleted, kept: keep.length };
+}
+
 export function userStats(id: string) {
   const mine = EXECS.filter((x) => x.user === id);
   const closed = mine.filter((x) => x.status === "TP" || x.status === "SL" || x.status === "CLOSED");
