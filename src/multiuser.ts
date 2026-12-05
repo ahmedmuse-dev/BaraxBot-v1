@@ -281,7 +281,7 @@ function onSignalOpen(sig: SignalRecord): void {
 }
 
 // ---- reconcile ------------------------------------------------------------
-function closeExec(e: Execution, status: string, px: number): void {
+function closeExec(e: Execution, status: string, px: number, note = ""): void {
   e.status = status;
   e.closed_ts = Date.now();
   e.close_price = px;
@@ -293,8 +293,8 @@ function closeExec(e: Execution, status: string, px: number): void {
   saveExecs();
   const B = base(e.symbol);
   const pnl = e.pnl_usdt !== null ? ` · ${signed(e.pnl_usdt)} USDT` : "";
-  const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${status}`;
-  dm(e.user, `${label} ${B}${pnl}`);
+  const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${note || status}`;
+  dm(e.user, `${label} ${B}${pnl}`); // only this user; the global signal is untouched
   APP.emitUpdate("exec");
 }
 
@@ -353,7 +353,11 @@ async function reconcileExec(e: Execution): Promise<void> {
     return;
   }
   if (qty <= 0) {
-    closeExec(e, "CLOSED", await lastPx(client, e));
+    // Position gone with no algo hit seen: TP/SL if price is past the level, otherwise the user closed it
+    const px = await lastPx(client, e);
+    const out = APP.outcomeFromPrice(e.direction, e.sl, e.tp, px);
+    if (out) closeExec(e, out, out === "TP" ? e.tp : e.sl);
+    else closeExec(e, "CLOSED", px, "Closed manually");
     try {
       await client.cancelAllAlgoOrders(e.symbol);
     } catch {
@@ -372,7 +376,7 @@ async function reconcileExec(e: Execution): Promise<void> {
       APP.notifyAdmin(`👤 ${APP.escHtml(userName(e.user))}: ${text}\n${APP.escHtml(msg)}`);
       return;
     }
-    closeExec(e, "CLOSED", await lastPx(client, e));
+    closeExec(e, "CLOSED", await lastPx(client, e), "Closed (stop order lost)");
     return;
   }
 

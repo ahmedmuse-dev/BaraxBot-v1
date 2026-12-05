@@ -3556,9 +3556,50 @@ async function _executeTrade(sig: SignalRecord): Promise<void> {
 
 export function _algoHit(order: any): boolean {
   if (!order) return false;
-  if (_ALGO_HIT.has(order.algoStatus)) return true;
+  if (_ALGO_HIT.has(String(order.algoStatus || "").toUpperCase())) return true;
   const ap = Number(order.actualPrice || 0);
-  return Number.isFinite(ap) && ap > 0;
+  if (Number.isFinite(ap) && ap > 0) return true;
+  // Some responses fill the order without actualPrice: a child (actual) order id also means it fired
+  const child = order.actualOrderId;
+  return child !== undefined && child !== null && String(child) !== "" && String(child) !== "0";
+}
+
+/** TP/SL decided from price alone: used when the exchange position is gone but no algo hit was seen. */
+export function outcomeFromPrice(
+  direction: string,
+  sl: number,
+  tp: number,
+  price: number
+): "TP" | "SL" | null {
+  if (!Number.isFinite(price) || price <= 0) return null;
+  if (direction === "LONG") {
+    if (price >= tp) return "TP";
+    if (price <= sl) return "SL";
+  } else {
+    if (price <= tp) return "TP";
+    if (price >= sl) return "SL";
+  }
+  return null;
+}
+
+/**
+ * The admin's own auto-trade ended without a detected SL/TP (closed by hand, or a fill we missed).
+ * The signal belongs to everyone, so it is NOT closed: auto-trade is detached and normal
+ * price tracking (mark + 1m wick since creation) decides TP/SL for all users.
+ */
+function _detachAutoTrade(s: SignalRecord, why: string): void {
+  const orig = STATE.signals.find((x) => x.id === s.id);
+  if (!orig || orig.status !== "OPEN") return;
+  orig.auto_trade = false;
+  orig.order_ids = {};
+  saveJson(F_SIGNALS, STATE.signals);
+  log.info("auto-trade detached", s.symbol, why);
+  recordDiagnostic("binance", "warn", `Auto-trade detached (${why}); signal stays open`, s.symbol);
+  notifyAdmin(
+    `ℹ️ ${escHtml(stripUsdt(s.symbol))}: your Binance position ended (${escHtml(why)}). ` +
+      `The signal stays open for users and will close at TP/SL.`
+  );
+  emitUpdate("signal_update");
 }
 
 async function _lastPrice(client: BinanceFuturesClient, s: SignalRecord): Promise<number> {
@@ -3618,7 +3659,13 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
     return;
   }
   if (qty <= 0) {
-    closeSignal(s.id, "CLOSED", await _lastPrice(client, s), "(position closed on exchange)");
+    const px = await _lastPrice(client, s);
+    const out = outcomeFromPrice(s.direction, s.sl, s.tp, px);
+    if (out) {
+      closeSignal(s.id, out, out === "TP" ? Number(s.tp) : Number(s.sl), "(position gone, price past level)");
+    } else {
+      _detachAutoTrade(s, "position closed on exchange");
+    }
     return;
   }
 
@@ -3635,7 +3682,7 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
       );
       return;
     }
-    closeSignal(s.id, "CLOSED", await _lastPrice(client, s), "(stop order lost, position flattened)");
+    _detachAutoTrade(s, "stop order lost, position flattened");
     return;
   }
 
