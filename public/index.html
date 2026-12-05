@@ -271,6 +271,9 @@
   .u-foot{gap:6px;}
   .u-foot .ib{width:30px;height:30px;border-radius:9px;padding:0;}
   .u-tc{flex:none;font-style:normal;font-size:11px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--green);background:rgba(182,242,60,.10);border:1px solid rgba(182,242,60,.28);padding:2px 9px;border-radius:99px;line-height:1.5;white-space:nowrap;}
+  .my-card{margin:0;}
+  .my-card .u-pnl small span{font-weight:800;}
+  .my-note{margin-top:10px;font-size:12px;color:var(--dim);}
   .u-mid{margin-top:10px;padding-top:10px;border-top:1px solid rgba(46,70,39,.45);}
   .u-mid-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;}
   .u-mid-h .wr{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);white-space:nowrap;}
@@ -641,11 +644,11 @@ function renderHome() {
   const s = STATE.stats || {};
   const open = STATE.signals.filter(x => x.status === 'OPEN');
   let h = btcCard();
-  h += myTradeHome();
   h += `<div class="grid2">
     <div class="tile"><div class="ic green">${ic('award')}</div><b>${s.win_rate ?? '—'}${s.win_rate!=null?'%':''}</b><span>Win rate</span></div>
     <div class="tile"><div class="ic blue">${ic('checkc')}</div><b>${s.total_closed ?? 0}</b><span>Closed trades</span></div>
   </div>`;
+  h += myTradeHome();
   h += `<div class="card"><div class="card-h"><span class="ic">${ic('zap')}</span>Active signals<span class="right">${open.length}</span></div>`;
   h += open.length ? open.map(sigCard).join('') : `<div class="empty">${ic('inbox')}No active signals right now.<br><small>The scanner is watching the market.</small></div>`;
   return h + `</div>`;
@@ -654,20 +657,31 @@ function renderHome() {
 function myTradeHome() {
   const me = STATE.me;
   if (STATE.isAdmin || !me) return '';
-  if (!me.has_keys || !me.allow_auto) {
-    const msg = !me.allow_auto ? 'Auto-trade is not enabled for your account yet. Ask the admin.' : 'Add your Binance API keys in Settings to trade automatically.';
-    return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill mute">OFF</span></span></div><div class="muted" style="color:var(--dim);font-size:12.5px">${esc(msg)}</div></div>`;
-  }
   const st = me.stats || {};
-  const on = me.auto_enabled && me.master_on;
+  const tu = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+  const nm = me.name || [tu.first_name, tu.last_name].filter(Boolean).join(' ') || 'Me';
+  const id = String(me.id || tu.id || '');
+  const ready = me.has_keys && me.allow_auto;
+  const on = ready && me.auto_enabled && me.master_on;
   const d = Number(st.pnl_24h_usdt || 0), t = Number(st.pnl_usdt || 0);
   const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
-  return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right"><span class="pill ${on?'tp':'mute'}">${on?'ON · LIVE':(me.master_on?'OFF':'PAUSED')}</span></span></div>
-    <div class="grid2" style="margin:0">
-      <div class="tile"><div class="ic ${d>=0?'green':'red'}">${ic(d>=0?'up':'down')}</div><b class="${d>=0?'pos':'neg'}">${sg(d)}</b><span>Last 24h (USDT)</span></div>
-      <div class="tile"><div class="ic ${t>=0?'green':'red'}">${ic('dollar')}</div><b class="${t>=0?'pos':'neg'}">${sg(t)}</b><span>Total PnL (USDT)</span></div>
-      <div class="tile"><div class="ic green">${ic('award')}</div><b>${st.win_rate ?? '—'}${st.win_rate!=null?'%':''}</b><span>Win rate · ${st.trades || 0} trades</span></div>
-      <div class="tile"><div class="ic blue">${ic('zap')}</div><b>${st.open_count || 0}</b><span>Open trades</span></div>
+  const pill = on ? '<span class="pill tp">ON · LIVE</span>'
+    : `<span class="pill mute">${ready && me.auto_enabled && !me.master_on ? 'PAUSED' : 'OFF'}</span>`;
+  const note = !me.allow_auto ? 'Auto-trade is not enabled for your account yet. Ask the admin.'
+    : !me.has_keys ? 'Add your Binance API keys in Settings to trade automatically.' : '';
+  const open = Number(st.open_count || 0);
+  return `<div class="card"><div class="card-h"><span class="ic amber">${ic('bolt2')}</span>My auto-trade<span class="right">${pill}</span></div>
+    <div class="ucard approved my-card">
+      <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
+        <div class="u-id"><b>${esc(nm)}</b><small>${id ? `<span class="uid">${esc(id)}</span>` : ''}</small></div>
+        <div class="u-pnl ${t >= 0 ? 'pos' : 'neg'}">${sg(t)}<small>USDT · 24h <span class="${d >= 0 ? 'pos' : 'neg'}">${sg(d)}</span></small></div></div>
+      ${uWinBlock({ trades: st.trades, win_rate: st.win_rate })}
+      <div class="u-foot">
+        <span class="u-tag ${me.has_keys ? 'ok' : ''}">${me.has_keys ? ic('check','sm') + 'Keys' : 'No keys'}</span>
+        <span class="u-tag ${on ? 'ok' : ''}">${on ? 'Auto ON' : 'Auto OFF'}</span>
+        ${open ? `<span class="u-tag ok">${ic('zap','sm')}${open} open</span>` : ''}
+      </div>
+      ${note ? `<div class="my-note">${esc(note)}</div>` : ''}
     </div></div>`;
 }
 
