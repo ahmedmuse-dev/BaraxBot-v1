@@ -205,7 +205,10 @@ export function createApp() {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
     if (req.body?.confirm !== true) return res.status(400).json({ error: "confirmation required" });
-    return res.json({ ok: true, ...APP.resetSignalData() });
+    const sig = APP.resetSignalData();
+    const ex = MU.resetExecutions(); // users' trade history too, not only the admin's
+    APP.emitUpdate("signals_reset");
+    return res.json({ ok: true, ...sig, user_trades_deleted: ex.deleted, user_trades_kept: ex.kept });
   });
 
   app.get("/api/stream", (req: Request, res: Response) => {
