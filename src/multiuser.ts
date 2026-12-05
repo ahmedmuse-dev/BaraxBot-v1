@@ -563,8 +563,13 @@ export function adminSetAllow(target: string, allow: boolean): boolean {
 /** The admin trades with the env (Render) API keys through the global auto-trade, not per-user execs. */
 function adminOwnStats() {
   const S = APP.getSettings();
+  // Only trades from the current mode: LIVE stats must not include old testnet trades
   const traded = APP.STATE.signals.filter(
-    (s) => s.qty && s.order_ids && Object.keys(s.order_ids).length > 0
+    (s) =>
+      s.qty &&
+      s.order_ids &&
+      Object.keys(s.order_ids).length > 0 &&
+      Boolean(s.testnet ?? true) === Boolean(S.testnet)
   );
   const closed = traded.filter((s) => s.status === "TP" || s.status === "SL" || s.status === "CLOSED");
   const wins = closed.filter((s) => (s.pnl_usdt || 0) > 0);
