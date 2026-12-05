@@ -1048,7 +1048,7 @@ async function renderUsers(m) {
   const sg = n => (n >= 0 ? '+' : '') + n.toFixed(2);
   const rows = all.filter(u => USR_F === 'active' ? isActive(u) : !isActive(u))
     .sort((a, b) => USR_F === 'active'
-      ? (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0)
+      ? (b.is_admin ? 1 : 0) - (a.is_admin ? 1 : 0) || (Number(b.pnl_usdt) || 0) - (Number(a.pnl_usdt) || 0)
       : (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || (Number(b.joined_ts) || 0) - (Number(a.joined_ts) || 0));
 
   let h = `<div class="card"><div class="card-h"><span class="ic green">${ic('users')}</span>Users<span class="right">${all.length}</span></div>
@@ -1059,6 +1059,19 @@ async function renderUsers(m) {
     const pnl = Number(u.pnl_usdt) || 0, wr = u.win_rate;
     const live = ap && u.allow_auto && u.auto_enabled && u.has_keys;
     const idLine = `<span class="uid" data-copy="${esc(id)}">${esc(id)}</span>`;
+    if (ap && u.is_admin) {
+      const w = wr != null ? Math.max(0, Math.min(100, Number(wr))) : 0;
+      const on = u.auto_enabled && u.has_keys;
+      return `<div class="ucard approved">
+        <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
+          <div class="u-id"><b>${esc(nm)}</b><small>${idLine}</small><div class="u-wr"><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div></div>
+          <div class="u-pnl ${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}<small>USDT</small></div></div>
+        <div class="u-foot">
+          <span class="u-tag ok">${ic('shield','sm')}Admin</span>
+          <span class="u-tag ${u.has_keys ? 'ok' : ''}" title="Render env API keys">${u.has_keys ? ic('check','sm') + 'Keys' : 'No keys'}</span>
+          <span class="u-tag ${on ? 'ok' : ''}">${on ? (u.testnet ? 'TESTNET' : 'LIVE') : 'Auto OFF'}${u.open ? ' · ' + u.open + ' open' : ''}</span>
+        </div></div>`;
+    }
     if (ap) {
       const w = wr != null ? Math.max(0, Math.min(100, Number(wr))) : 0;
       const sub = `${idLine}`;
