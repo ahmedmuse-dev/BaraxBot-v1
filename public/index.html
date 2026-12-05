@@ -270,12 +270,16 @@
   .u-tag.ok{color:var(--green);background:rgba(74,222,128,.12);}
   .u-foot{gap:6px;}
   .u-foot .ib{width:30px;height:30px;border-radius:9px;padding:0;}
-  .u-wr{display:flex;align-items:center;gap:8px;margin-top:6px;}
-  .u-tc{flex:none;font-style:normal;font-size:10.5px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--green);background:rgba(182,242,60,.10);border:1px solid rgba(182,242,60,.28);padding:1px 7px;border-radius:99px;line-height:1.5;white-space:nowrap;}
-  .u-wr .bar{flex:1;height:6px;border-radius:99px;background:rgba(157,176,143,.14);overflow:hidden;}
-  .u-wr .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#8FDC1F,#B6F23C);box-shadow:0 0 8px rgba(182,242,60,.35);}
-  .u-wr .bar i.lo{background:linear-gradient(90deg,#ff5d73,#ff8a5c);box-shadow:none;}
-  .u-wr span{flex:none;min-width:34px;text-align:right;font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--sub);}
+  .u-tc{flex:none;font-style:normal;font-size:11px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--green);background:rgba(182,242,60,.10);border:1px solid rgba(182,242,60,.28);padding:2px 9px;border-radius:99px;line-height:1.5;white-space:nowrap;}
+  .u-mid{margin-top:10px;padding-top:10px;border-top:1px solid rgba(46,70,39,.45);}
+  .u-mid-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;}
+  .u-mid-h .wr{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);white-space:nowrap;}
+  .u-mid-h .wr b{margin-left:5px;font-size:13px;letter-spacing:0;color:var(--txt);font-variant-numeric:tabular-nums;}
+  .u-mid .bar{height:7px;border-radius:99px;background:rgba(157,176,143,.14);overflow:hidden;}
+  .u-mid .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#8FDC1F,#B6F23C);box-shadow:0 0 8px rgba(182,242,60,.35);}
+  .u-mid .bar i.lo{background:linear-gradient(90deg,#ff5d73,#ff8a5c);box-shadow:none;}
+  .ucard{padding:12px 13px 12px 16px;}
+  .ucard .u-foot{margin-top:10px;padding-top:10px;}
   .my-at .row{border:0;}
   .my-at .at-main{display:flex;align-items:center;gap:12px;background:rgba(5,8,6,.42);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-top:4px;}
   .my-at .at-main div.t{flex:1;min-width:0;} .my-at .at-main b{display:block;font-size:15px;font-weight:800;}
@@ -1034,6 +1038,12 @@ function joinedTxt(ts) {
   const d = Math.floor((Date.now() - ts) / 86400000);
   return d < 1 ? 'joined today' : d === 1 ? 'joined yesterday' : d < 30 ? 'joined ' + d + 'd ago' : 'joined ' + new Date(ts).toLocaleDateString();
 }
+function uWinBlock(u) {
+  const wr = u.win_rate, w = wr != null ? Math.max(0, Math.min(100, Number(wr))) : 0;
+  const t = Number(u.trades) || 0;
+  return `<div class="u-mid"><div class="u-mid-h"><em class="u-tc">${t} ${t === 1 ? 'trade' : 'trades'}</em><span class="wr">Win rate<b>${wr != null ? w + '%' : '—'}</b></span></div>
+    <div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div></div>`;
+}
 async function renderUsers(m) {
   if (!STATE.users) {
     m.innerHTML = '<div class="skel"></div><div class="skel"></div>';
@@ -1065,8 +1075,9 @@ async function renderUsers(m) {
       const on = u.auto_enabled && u.has_keys;
       return `<div class="ucard approved">
         <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-          <div class="u-id"><b>${esc(nm)}</b><small>${idLine}</small><div class="u-wr"><em class="u-tc" title="Trades">${u.trades || 0} ${Number(u.trades) === 1 ? 'trade' : 'trades'}</em><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div></div>
+          <div class="u-id"><b>${esc(nm)}</b><small>${idLine}</small></div>
           <div class="u-pnl ${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}<small>USDT</small></div></div>
+        ${uWinBlock(u)}
         <div class="u-foot">
           <span class="u-tag ok">${ic('shield','sm')}Admin</span>
           <span class="u-tag ${u.has_keys ? 'ok' : ''}" title="Render env API keys">${u.has_keys ? ic('check','sm') + 'Keys' : 'No keys'}</span>
@@ -1076,11 +1087,11 @@ async function renderUsers(m) {
     if (ap) {
       const w = wr != null ? Math.max(0, Math.min(100, Number(wr))) : 0;
       const sub = `${idLine}`;
-      const wrBar = `<div class="u-wr"><em class="u-tc" title="Trades">${u.trades || 0} ${Number(u.trades) === 1 ? 'trade' : 'trades'}</em><div class="bar"><i class="${w < 50 ? 'lo' : ''}" style="width:${w}%"></i></div><span>${wr != null ? w + '%' : '—'}</span></div>`;
       return `<div class="ucard approved">
         <div class="u-top"><div class="av">${esc(String(nm).charAt(0).toUpperCase())}</div>
-          <div class="u-id"><b>${esc(nm)}</b><small>${sub}</small>${wrBar}</div>
+          <div class="u-id"><b>${esc(nm)}</b><small>${sub}</small></div>
           <div class="u-pnl ${pnl >= 0 ? 'pos' : 'neg'}">${sg(pnl)}<small>USDT</small></div></div>
+        ${uWinBlock(u)}
         <div class="u-foot">
           <span class="u-tag ${u.has_keys ? 'ok' : ''}">${u.has_keys ? ic('check','sm') + 'Keys' : 'No keys'}</span>
           <span class="u-tag ${live ? 'ok' : ''}">${live ? 'Auto ON' : 'Auto OFF'}${u.open ? ' · ' + u.open + ' open' : ''}</span>
