@@ -560,9 +560,32 @@ export function adminSetAllow(target: string, allow: boolean): boolean {
   return true;
 }
 
+/** The admin trades with the env (Render) API keys through the global auto-trade, not per-user execs. */
+function adminOwnStats() {
+  const S = APP.getSettings();
+  const traded = APP.STATE.signals.filter(
+    (s) => s.qty && s.order_ids && Object.keys(s.order_ids).length > 0
+  );
+  const closed = traded.filter((s) => s.status === "TP" || s.status === "SL" || s.status === "CLOSED");
+  const wins = closed.filter((s) => (s.pnl_usdt || 0) > 0);
+  return {
+    has_keys: new BinanceFuturesClient(Boolean(S.testnet)).hasKeys(),
+    auto_enabled: Boolean(S.auto_trade_enabled),
+    testnet: Boolean(S.testnet),
+    open: traded.filter((s) => s.status === "OPEN").length,
+    trades: closed.length,
+    win_rate: closed.length ? Math.round((wins.length / closed.length) * 1000) / 10 : null,
+    pnl_usdt: r2(closed.reduce((a, s) => a + (s.pnl_usdt || 0), 0)),
+  };
+}
+
 export function adminUsersView() {
   const out: Record<string, unknown> = {};
   for (const [id, rec] of Object.entries(APP.getUsers())) {
+    if (APP.isAdmin(id)) {
+      out[id] = { ...rec, is_admin: true, allow_auto: true, ...adminOwnStats() };
+      continue;
+    }
     const u = UT[id];
     const st = userStats(id);
     out[id] = {
