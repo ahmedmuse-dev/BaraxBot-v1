@@ -867,12 +867,13 @@ async function renderSettings(m) {
     if (c.classList.contains('open')) SET_OPEN.add(k); else SET_OPEN.delete(k);
   }));
   $('#btnReset').addEventListener('click', () => {
-    const msg = 'Delete ALL signals data and stats? This cannot be undone.';
+    const msg = 'Delete ALL signals data and stats for the admin and every user? Open trades are kept. This cannot be undone.';
     const run = async () => {
       try {
         const r = await api('/api/signals/reset', {method:'POST', body: JSON.stringify({confirm:true})});
         STATE.signals = []; STATE.stats = null;
-        toast('Deleted ' + r.deleted + ' signals' + (r.kept ? ' · kept ' + r.kept + ' open' : ''));
+        STATE.users = null;
+        toast('Deleted ' + r.deleted + ' signals · ' + (r.user_trades_deleted || 0) + ' user trades' + ((r.kept || r.user_trades_kept) ? ' · kept ' + ((r.kept || 0) + (r.user_trades_kept || 0)) + ' open' : ''));
         loadAll();
       } catch (e) { toast('Delete failed: ' + (e?.message || 'error')); }
     };
