@@ -1200,6 +1200,11 @@ function drawChart(d) {
   cs.forEach((k,i)=>{ const up=k[4]>=k[1], col=up?'#4ade80':'#ff5d73'; x.strokeStyle=col; x.fillStyle=col; x.lineWidth=2;
     x.beginPath(); x.moveTo(X(i),Y(k[2])); x.lineTo(X(i),Y(k[3])); x.stroke();
     const y1=Y(Math.max(k[1],k[4])), h=Math.max(2,Math.abs(Y(k[1])-Y(k[4]))); x.fillRect(X(i)-bw/2,y1,bw,h); });
+  // EMA 9 / EMA 15 (computed from the candle closes shown; SMA-seeded, drawn once warmed up)
+  const emaLine=(per,col)=>{ if(n<per) return; const kf=2/(per+1); let v=0; for(let i=0;i<per;i++) v+=cs[i][4]; v/=per;
+    x.save(); x.beginPath(); x.rect(L,T,pw,ph); x.clip(); x.strokeStyle=col; x.lineWidth=2.5; x.lineJoin='round'; x.beginPath(); x.moveTo(X(per-1),Y(v));
+    for(let i=per;i<n;i++){ v=cs[i][4]*kf+v*(1-kf); x.lineTo(X(i),Y(v)); } x.stroke(); x.restore(); };
+  emaLine(15,'#ff9f43'); emaLine(9,'#4dc3ff');
   // level lines + labels
   const level=(p,col,lab)=>{ const y=Y(p); x.strokeStyle=col; x.lineWidth=2; x.setLineDash([10,7]); x.beginPath(); x.moveTo(L,y); x.lineTo(L+pw,y); x.stroke(); x.setLineDash([]);
     const t=lab+' '+price(p); x.font='800 19px -apple-system,Segoe UI,sans-serif'; const w=x.measureText(t).width+20;
@@ -1211,6 +1216,10 @@ function drawChart(d) {
   if (d.closed_ts && d.close_price) { const ci=idxAt(d.closed_ts), ok=d.status==='TP';
     x.fillStyle='#fff'; x.strokeStyle=ok?'#4ade80':'#ff5d73'; x.beginPath(); x.arc(X(ci),Y(d.close_price),9,0,7); x.fill(); x.stroke(); }
   x.fillStyle='#5f759f'; x.font='600 20px -apple-system,Segoe UI,sans-serif'; x.fillText('⚡ BaraxBot  ·  entry chart',L,H-26);
+  // legend (bottom right)
+  x.font='700 20px -apple-system,Segoe UI,sans-serif';
+  [['EMA 9','#4dc3ff'],['EMA 15','#ff9f43']].reduce((px,[t,c])=>{ const w=x.measureText(t).width; const x0=px-w-34;
+    x.strokeStyle=c; x.lineWidth=4; x.beginPath(); x.moveTo(x0,H-33); x.lineTo(x0+24,H-33); x.stroke(); x.fillStyle='#9db08f'; x.fillText(t,x0+32,H-26); return x0-18; }, W-L);
   return cv;
 }
 function showImage(url, name) {
