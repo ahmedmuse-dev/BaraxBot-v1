@@ -698,6 +698,7 @@ function sigCard(s) {
   const st = closed
     ? (s.status === 'TP' ? `<span class="pill tp">TP Hit</span>`
       : s.status === 'SL' ? `<span class="pill sl">SL Hit</span>`
+      : s.status === 'BE' ? `<span class="pill mute">Break-even</span>`
       : `<span class="pill mute">${esc(s.status)}</span>`)
     : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
   const tag = s.exec_error ? `<span class="tg warn">PAPER</span>` : (s.auto_trade ? `<span class="tg">AUTO</span>` : '');
@@ -823,7 +824,8 @@ const GROUPS = [
     ['sub','Market filters'],
     ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
     ['sub','Stop-loss'],
-    ['float','SL buffer (× ATR)','sl_atr_mult'],['float','Max stop %','max_sl_pct']]],
+    ['float','SL buffer (× ATR)','sl_atr_mult'],['float','Max stop %','max_sl_pct'],
+    ['float','Break-even at TP % (0 = off)','breakeven_at_pct']]],
   ['bolt2','amber','Risk & auto-trade','', [
     ['sub','Position sizing'],
     ['int','Leverage','leverage'],['toggle','Fixed margin sizing','sizing_by_margin'],
