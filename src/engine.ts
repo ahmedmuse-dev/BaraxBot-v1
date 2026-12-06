@@ -1203,7 +1203,9 @@ const MAX_RUN_BARS = 30; // longest pullback episode tracked (5M candles)
 const BOS_BARS = 3; // minor structure = extreme of the last N candles before the entry candle
 const MIN_RISK_ATR = 0.6; // a stop tighter than this (x 5M ATR) is noise, the stop is widened
 const MIN_RISK_PCT = 0.2; // stop never closer than this % (fees + spread)
-const CHASE_ATR = 1.5; // entry close may not be further than this (x 5M ATR) from the 5M EMA9
+const CHASE_ATR = 0.8; // entry close may not be further than this (x 5M ATR) from the 5M EMA9 (was 1.5: entries came after the move)
+const CHOP_BARS = 20; // look-back (5M candles) for EMA9/15 crossovers
+const CHOP_MAX_CROSSES = 2; // this many EMA9/15 crossovers in CHOP_BARS = sideways chop, no trend to pull back into
 const MIN_BODY_RATIO = 0.4;
 const MIN_CLOSE_LOCATION = 0.6;
 
@@ -1277,7 +1279,7 @@ export type SetupStage = "none" | "pullback" | "pattern" | "confirmed";
 export interface Setup5mResult {
   ok: boolean;
   stage: SetupStage;
-  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended";
+  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended" | "chop";
   pattern?: EntryPattern;
   patternQ: number; // 0..1
   price: number; // last closed 5M close
@@ -1494,6 +1496,15 @@ export function detectSetup5m(c5: Candle[], dir: Dir, S: Settings): Setup5mResul
     }
     if (Math.abs(last.close - e9[n]) > CHASE_ATR * a) {
       failure = { ...res, reason: "extended" };
+      continue;
+    }
+    // Chop filter: EMA9 and EMA15 keep swapping sides, so there is no real trend to trade
+    let crosses = 0;
+    for (let i = Math.max(1, n - CHOP_BARS + 1); i <= n; i++) {
+      if (Math.sign(e9[i] - e15[i]) !== Math.sign(e9[i - 1] - e15[i - 1]) && e9[i] !== e15[i]) crosses++;
+    }
+    if (crosses >= CHOP_MAX_CROSSES) {
+      failure = { ...res, reason: "chop" };
       continue;
     }
     return { ...res, ok: true, stage: "confirmed", reason: undefined };
@@ -2569,6 +2580,11 @@ export async function evaluateCoin(
         count("pullback");
         coin.setup_state = "APPROACHING";
         coin.invalid_reason = `${pat} break too far from EMA9 (no chasing)`;
+        break;
+      case "chop":
+        count("pullback");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} but EMA 9/15 are crossing (sideways chop)`;
         break;
       default:
         count("confirm_5m");
