@@ -3,13 +3,7 @@ import path from "node:path";
 import * as APP from "./engine.js";
 import { BinanceFuturesClient, BinanceError, type SignalRecord, type Settings } from "./engine.js";
 
-// ---------------------------------------------------------------------------
-// Multi-user auto-trade.
-// - Each approved user can store their own Binance (LIVE) API keys, encrypted at rest.
-// - Signals stay global; every eligible user executes them on their own account.
-// - Admin keeps using the env keys + global settings (handled inside engine.ts).
-// ---------------------------------------------------------------------------
-
+// ===== Types & Stores =====
 const F_USER_TRADE = path.join(APP.DATA_DIR, "user_trade.json");
 const F_EXECS = path.join(APP.DATA_DIR, "executions.json");
 const AUTH_CODES = new Set([-2014, -2015, -1022, -2017, -2018, -2019]);
@@ -25,8 +19,8 @@ export interface UserTradeSettings {
 }
 
 interface UserTrade {
-  allow_auto: boolean; // admin gate (LIVE open / closed)
-  auto_enabled: boolean; // user's own switch
+  allow_auto: boolean;
+  auto_enabled: boolean;
   keys?: { k: string; s: string; fp: string; hint: string; added_ts: number };
   settings: UserTradeSettings;
 }
@@ -39,7 +33,7 @@ export interface Execution {
   direction: "LONG" | "SHORT";
   setup: string;
   score: number;
-  status: string; // PENDING | OPEN | TP | SL | CLOSED | SKIPPED | FAILED
+  status: string;
   created_ts: number;
   exec_ts?: number;
   closed_ts: number | null;
@@ -54,7 +48,7 @@ export interface Execution {
   pnl_pct: number | null;
   pnl_usdt: number | null;
   exec_error?: string;
-  be?: boolean; // stop moved to entry (break-even)
+  be?: boolean;
 }
 
 export const USER_DEFAULTS: UserTradeSettings = {
@@ -96,7 +90,7 @@ function ut(id: string): UserTrade {
   return UT[k];
 }
 
-// ---- encryption -----------------------------------------------------------
+// ===== API Key Encryption =====
 function secretKey(): Buffer | null {
   const s = (process.env.KEYS_SECRET || "").trim();
   if (s.length < 16) return null;
@@ -125,6 +119,7 @@ function fingerprint(k: string): string {
   return crypto.createHash("sha256").update(k).digest("hex").slice(0, 24);
 }
 
+// ===== Per-User Client & Eligibility =====
 function clientFor(id: string): BinanceFuturesClient | null {
   const u = UT[id];
   if (!u?.keys) return null;
@@ -136,7 +131,6 @@ function clientFor(id: string): BinanceFuturesClient | null {
   }
 }
 
-// ---- helpers --------------------------------------------------------------
 const base = (sym: string) => (sym.endsWith("USDT") ? sym.slice(0, -4) : sym);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const signed = (n: number) => `${n >= 0 ? "+" : ""}${r2(n)}`;
@@ -146,13 +140,12 @@ function userName(id: string): string {
 }
 
 function eligible(id: string): boolean {
-  if (APP.isAdmin(id)) return false; // admin trades through the global engine path
+  if (APP.isAdmin(id)) return false;
   if (APP.userStatus(id) !== "approved") return false;
   const u = UT[id];
   return Boolean(u && u.allow_auto && u.auto_enabled && u.keys);
 }
 
-// ---- per-user lock --------------------------------------------------------
 const _locks = new Map<string, Promise<void>>();
 function withUserLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
   const prev = _locks.get(id) || Promise.resolve();
@@ -167,7 +160,6 @@ function withUserLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-// ---- execution ------------------------------------------------------------
 function settingsFor(id: string): Settings {
   return { ...APP.getSettings(), ...ut(id).settings, testnet: false, auto_trade_enabled: true } as Settings;
 }
@@ -180,6 +172,7 @@ function finishExec(e: Execution, status: string, reason?: string): void {
   APP.emitUpdate("exec");
 }
 
+// ===== Trade Copy Execution =====
 async function execForUser(id: string, sig: SignalRecord): Promise<void> {
   if (EXECS.some((x) => x.user === id && x.sig_id === sig.id)) return;
   const rec: Execution = {
@@ -281,9 +274,8 @@ function onSignalOpen(sig: SignalRecord): void {
   }
 }
 
-// ---- reconcile ------------------------------------------------------------
 function closeExec(e: Execution, status: string, px: number, note = ""): void {
-  if (status === "SL" && e.be) status = "BE"; // stop was at entry: flat, not a loss
+  if (status === "SL" && e.be) status = "BE";
   e.status = status;
   e.closed_ts = Date.now();
   e.close_price = px;
@@ -297,11 +289,11 @@ function closeExec(e: Execution, status: string, px: number, note = ""): void {
   const pnl = e.pnl_usdt !== null ? ` · ${signed(e.pnl_usdt)} USDT` : "";
   const label =
     status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : status === "BE" ? "🟰 Break-even" : `⚪ ${note || status}`;
-  dm(e.user, `${label} ${B}${pnl}`); // only this user; the global signal is untouched
+  dm(e.user, `${label} ${B}${pnl}`);
   APP.emitUpdate("exec");
 }
 
-/** Break-even for this user's own open trades on a signal (their keys, their stop order). */
+// ===== Break-even =====
 async function moveExecsToBreakeven(sig: SignalRecord): Promise<void> {
   for (const e of EXECS.filter((x) => x.sig_id === sig.id && x.status === "OPEN" && !x.be)) {
     try {
@@ -325,7 +317,7 @@ async function moveExecsToBreakeven(sig: SignalRecord): Promise<void> {
       };
       if (hedge) common.positionSide = e.direction;
       APP.beBusyMark(e.id);
-      await client.cancelAlgoOrder(e.order_ids.sl); // throws on failure: nothing changed yet
+      await client.cancelAlgoOrder(e.order_ids.sl);
       let placed: any;
       try {
         placed = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: bePx, ...common });
@@ -353,6 +345,7 @@ async function moveExecsToBreakeven(sig: SignalRecord): Promise<void> {
   }
 }
 
+// ===== Reconciliation =====
 async function lastPx(client: BinanceFuturesClient, e: Execution): Promise<number> {
   try {
     return Number((await client.markPrice(e.symbol)).markPrice) || e.entry;
@@ -392,9 +385,7 @@ async function reconcileExec(e: Execution): Promise<void> {
     closeExec(e, hit, Number.isFinite(ap) && ap > 0 ? ap : level);
     try {
       await client.cancelAllAlgoOrders(e.symbol);
-    } catch {
-      // ignore
-    }
+    } catch {}
     return;
   }
 
@@ -408,16 +399,13 @@ async function reconcileExec(e: Execution): Promise<void> {
     return;
   }
   if (qty <= 0) {
-    // Position gone with no algo hit seen: TP/SL if price is past the level, otherwise the user closed it
     const px = await lastPx(client, e);
     const out = APP.outcomeFromPrice(e.direction, e.sl, e.tp, px);
     if (out) closeExec(e, out, out === "TP" ? e.tp : e.sl);
     else closeExec(e, "CLOSED", px, "Closed manually");
     try {
       await client.cancelAllAlgoOrders(e.symbol);
-    } catch {
-      // ignore
-    }
+    } catch {}
     return;
   }
 
@@ -453,9 +441,7 @@ async function reconcileExec(e: Execution): Promise<void> {
         e.order_ids = { ...e.order_ids, tp: n.algoId };
         saveExecs();
       }
-    } catch {
-      // retry next loop
-    }
+    } catch {}
   }
 }
 
@@ -473,9 +459,7 @@ async function reconcileLoop(): Promise<void> {
   }
 }
 
-// ---- views / stats --------------------------------------------------------
-/** Admin "Delete signals data": wipe every user's trade history. Open/in-flight trades are kept
- *  because they are real positions still being managed (their SL/TP must keep working). */
+// ===== Stats & Reset =====
 export function resetExecutions(): { deleted: number; kept: number } {
   const keep = EXECS.filter((x) => x.status === "OPEN" || x.status === "PENDING");
   const deleted = EXECS.length - keep.length;
@@ -503,6 +487,7 @@ export function userStats(id: string) {
   };
 }
 
+// ===== User API: Settings & Keys =====
 export function getMe(id: string) {
   const u = ut(id);
   const G = APP.getSettings();
@@ -614,6 +599,7 @@ export async function testMyKeys(id: string): Promise<{ ok: boolean; error?: str
   }
 }
 
+// ===== Admin API =====
 export function adminSetAllow(target: string, allow: boolean): boolean {
   if (!APP.getUsers()[target]) return false;
   const u = ut(target);
@@ -625,10 +611,8 @@ export function adminSetAllow(target: string, allow: boolean): boolean {
   return true;
 }
 
-/** The admin trades with the env (Render) API keys through the global auto-trade, not per-user execs. */
 function adminOwnStats() {
   const S = APP.getSettings();
-  // Only trades from the current mode: LIVE stats must not include old testnet trades
   const traded = APP.STATE.signals.filter(
     (s) =>
       s.qty &&
@@ -672,6 +656,7 @@ export function adminUsersView() {
   return out;
 }
 
+// ===== Signal Views =====
 const PRIVATE_FIELDS = ["order_ids", "qty", "leverage", "testnet", "hedge", "exec_ts", "exec_error", "pnl_usdt"] as const;
 
 export function userSignals(id: string, signals: APP.EnrichedSignalRecord[]): APP.EnrichedSignalRecord[] {
@@ -733,7 +718,6 @@ export function myOpenTrades(id: string) {
   }));
 }
 
-// ---- startup --------------------------------------------------------------
 (function boot() {
   let changed = false;
   for (const e of EXECS) {
