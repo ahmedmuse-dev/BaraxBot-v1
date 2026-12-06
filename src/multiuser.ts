@@ -54,6 +54,7 @@ export interface Execution {
   pnl_pct: number | null;
   pnl_usdt: number | null;
   exec_error?: string;
+  be?: boolean; // stop moved to entry (break-even)
 }
 
 export const USER_DEFAULTS: UserTradeSettings = {
@@ -282,6 +283,7 @@ function onSignalOpen(sig: SignalRecord): void {
 
 // ---- reconcile ------------------------------------------------------------
 function closeExec(e: Execution, status: string, px: number, note = ""): void {
+  if (status === "SL" && e.be) status = "BE"; // stop was at entry: flat, not a loss
   e.status = status;
   e.closed_ts = Date.now();
   e.close_price = px;
@@ -293,9 +295,62 @@ function closeExec(e: Execution, status: string, px: number, note = ""): void {
   saveExecs();
   const B = base(e.symbol);
   const pnl = e.pnl_usdt !== null ? ` · ${signed(e.pnl_usdt)} USDT` : "";
-  const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${note || status}`;
+  const label =
+    status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : status === "BE" ? "🟰 Break-even" : `⚪ ${note || status}`;
   dm(e.user, `${label} ${B}${pnl}`); // only this user; the global signal is untouched
   APP.emitUpdate("exec");
+}
+
+/** Break-even for this user's own open trades on a signal (their keys, their stop order). */
+async function moveExecsToBreakeven(sig: SignalRecord): Promise<void> {
+  for (const e of EXECS.filter((x) => x.sig_id === sig.id && x.status === "OPEN" && !x.be)) {
+    try {
+      const client = clientFor(e.user);
+      if (!client || !e.order_ids?.sl) continue;
+      const long_ = e.direction === "LONG";
+      const flt = await APP._symbolFilters(client, e.symbol);
+      if (!flt) continue;
+      const mark = Number((await client.markPrice(e.symbol)).markPrice);
+      const bePx = APP._quantize(e.entry * (long_ ? 1 + APP.BE_BUFFER_PCT / 100 : 1 - APP.BE_BUFFER_PCT / 100), flt.tick, long_ ? "up" : "down");
+      if (!Number.isFinite(mark) || (long_ ? Number(bePx) >= mark : Number(bePx) <= mark)) continue;
+      const slOld = APP._quantize(e.sl, flt.tick, long_ ? "down" : "up");
+      const hedge = Boolean(e.hedge);
+      const trig = ut(e.user).settings.trigger_on_last_price;
+      const common: Record<string, unknown> = {
+        symbol: e.symbol,
+        side: long_ ? "SELL" : "BUY",
+        closePosition: "true",
+        workingType: trig ? "CONTRACT_PRICE" : "MARK_PRICE",
+        priceProtect: trig ? "FALSE" : "TRUE",
+      };
+      if (hedge) common.positionSide = e.direction;
+      APP.beBusyMark(e.id);
+      await client.cancelAlgoOrder(e.order_ids.sl); // throws on failure: nothing changed yet
+      let placed: any;
+      try {
+        placed = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: bePx, ...common });
+      } catch (err1) {
+        try {
+          const back = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: slOld, ...common });
+          e.order_ids = { ...e.order_ids, sl: back.algoId };
+          saveExecs();
+        } catch {
+          const qty = await APP._positionQty(client, e.symbol, hedge ? e.direction : null).catch(() => 0);
+          if (qty > 0) await APP._flatten(client, e.symbol, e.direction, hedge, qty, flt.step).catch(() => undefined);
+          dm(e.user, `🆘 ${base(e.symbol)}: break-even swap failed and your stop could not be restored; position was closed.`);
+        }
+        throw err1;
+      }
+      e.order_ids = { ...e.order_ids, sl: placed.algoId };
+      e.sl = Number(bePx);
+      e.be = true;
+      saveExecs();
+      dm(e.user, `🔒 ${base(e.symbol)}: stop moved to entry (break-even)`);
+      APP.emitUpdate("exec");
+    } catch (err) {
+      APP.log.debug("user break-even", e.symbol, err instanceof Error ? err.message : err);
+    }
+  }
 }
 
 async function lastPx(client: BinanceFuturesClient, e: Execution): Promise<number> {
@@ -366,7 +421,7 @@ async function reconcileExec(e: Execution): Promise<void> {
     return;
   }
 
-  if (APP._ALGO_DEAD.has(slO?.algoStatus)) {
+  if (APP._ALGO_DEAD.has(slO?.algoStatus) && !APP.beBusy(e.id)) {
     try {
       await APP._flatten(client, e.symbol, e.direction, hedge, qty);
     } catch (err) {
@@ -693,6 +748,9 @@ export function myOpenTrades(id: string) {
   }
   if (changed) saveExecs();
   APP.HOOKS.onSignalOpen = onSignalOpen;
+  APP.HOOKS.onBreakeven = (sig) => {
+    void moveExecsToBreakeven(sig);
+  };
   void reconcileLoop();
   APP.log.info(`[multiuser] ready; keys secret ${keysSecretReady() ? "set" : "MISSING (users cannot save keys)"}`);
 })();

@@ -184,6 +184,7 @@ export interface Settings {
   max_active_signals: number;
   scan_interval_s: number;
   cooldown_minutes: number;
+  breakeven_at_pct: number; // move SL to entry once price covered this % of the way to TP (0 = off)
 
   // EMA 9/15/200 strategy: 15M trend -> 5M pullback + rejection + break of structure
   min_score: number;
@@ -230,6 +231,7 @@ export const DEFAULTS: Settings = {
   max_active_signals: 3,
   scan_interval_s: 30,
   cooldown_minutes: 20,
+  breakeven_at_pct: 70,
 
   min_score: 80,
   min_rr: 2.0,
@@ -330,6 +332,7 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   max_active_signals: ["int", 1, 10],
   scan_interval_s: ["int", 10, 600],
   cooldown_minutes: ["int", 0, 240],
+  breakeven_at_pct: ["float", 0, 95],
   min_score: ["float", 0, 100],
   min_rr: ["float", 1, 10],
   sl_atr_mult: ["float", 0.05, 3],
@@ -1555,6 +1558,8 @@ export interface SignalRecord {
   pnl_usdt?: number | null;
   auto_trade: boolean;
   order_ids: Record<string, unknown>;
+  be_moved?: boolean; // SL was moved to entry (break-even)
+  sl_orig?: number;
   exec_error?: string;
   qty?: string;
   leverage?: number;
@@ -2110,7 +2115,18 @@ export function escHtml(x: unknown): string {
 
 export const HOOKS: {
   onSignalOpen: ((sig: SignalRecord) => void) | null;
-} = { onSignalOpen: null };
+  onBreakeven: ((sig: SignalRecord) => void) | null;
+} = { onSignalOpen: null, onBreakeven: null };
+
+/** Ids whose stop order is being swapped; reconcile must not read the briefly-cancelled SL as "lost". */
+const _BE_BUSY = new Set<string>();
+export function beBusy(id: string): boolean {
+  return _BE_BUSY.has(id);
+}
+export function beBusyMark(id: string): void {
+  _BE_BUSY.add(id);
+  setTimeout(() => _BE_BUSY.delete(id), 10_000);
+}
 
 type DirectNotifierFn = (chatId: string, text: string) => void;
 let _DIRECT: DirectNotifierFn | null = null;
@@ -2158,6 +2174,8 @@ export function closeSignal(
 ): SignalRecord | null {
   for (const s of STATE.signals) {
     if (s.id === sigId && s.status === "OPEN") {
+      // A stop that was moved to entry closes flat: that is break-even, not a loss
+      if (status === "SL" && s.be_moved) status = "BE";
       s.status = status;
       s.closed_ts = nowMs();
       s.close_price = closePrice;
@@ -2177,9 +2195,10 @@ export function closeSignal(
         void _cancelProtectiveOrders(s.symbol, s.testnet);
       }
       log.info("signal closed", s.symbol, status, reason);
-      const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${status}`;
+      const label =
+        status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : status === "BE" ? "🟰 Break-even" : `⚪ ${status}`;
       // Only a real TP/SL result goes to everyone; any other close (e.g. admin closed by hand) is admin-only
-      if (status === "TP" || status === "SL") _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
+      if (status === "TP" || status === "SL" || status === "BE") _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
       else notifyAdmin(`${label} ${escHtml(stripUsdt(s.symbol))}`);
       emitUpdate("signal_close");
       return s;
@@ -2962,11 +2981,109 @@ export async function scanLoop(): Promise<void> {
   }
 }
 
+export const BE_BUFFER_PCT = 0.1; // break-even stop sits this % beyond entry, on the profit side, to cover fees
+const _BE_TRY = new Map<string, number>();
+
+/** Move every open signal's stop to its entry once price is `breakeven_at_pct` % of the way to TP. */
+async function _breakevenCheck(): Promise<void> {
+  const pct = Number(getSettings().breakeven_at_pct || 0);
+  if (!(pct > 0)) return;
+  const todo = openSignals().filter((x) => !x.be_moved);
+  if (!todo.length) return;
+  let marks: Map<string, { markPrice: number; fundingRate: number }>;
+  try {
+    marks = await allMarkPricesCached(2);
+  } catch {
+    return;
+  }
+  for (const sig of todo) {
+    const m = Number(marks.get(sig.symbol)?.markPrice);
+    if (!Number.isFinite(m) || m <= 0) continue;
+    const span = Math.abs(Number(sig.tp) - Number(sig.entry));
+    if (!(span > 0)) continue;
+    const gain = sig.direction === "LONG" ? m - sig.entry : sig.entry - m;
+    if ((gain / span) * 100 < pct) continue;
+    if (nowMs() - (_BE_TRY.get(sig.id) ?? 0) < 15_000) continue;
+    _BE_TRY.set(sig.id, nowMs());
+    try {
+      await _moveToBreakeven(sig, m);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.warning("break-even failed", sig.symbol, msg);
+      recordDiagnostic("binance", "warn", `Break-even failed: ${msg}`, sig.symbol);
+    }
+  }
+}
+
+async function _moveToBreakeven(sig: SignalRecord, mark: number): Promise<void> {
+  const long_ = sig.direction === "LONG";
+  // Users' own positions are independent of the admin's exchange state
+  if (HOOKS.onBreakeven) {
+    try {
+      HOOKS.onBreakeven(sig);
+    } catch (e) {
+      log.warning("onBreakeven hook failed:", e instanceof Error ? e.message : String(e));
+    }
+  }
+  let beLevel = Number(sig.entry) * (long_ ? 1 + BE_BUFFER_PCT / 100 : 1 - BE_BUFFER_PCT / 100);
+  if (long_ ? beLevel >= mark : beLevel <= mark) return; // market is not far enough past entry yet
+  const live = sig.auto_trade && sig.order_ids && Object.keys(sig.order_ids).length > 0;
+  if (live) {
+    const client = sig.testnet === undefined ? getClient() : new BinanceFuturesClient(Boolean(sig.testnet));
+    if (!client.hasKeys()) throw new Error("no API keys");
+    const flt = await _symbolFilters(client, sig.symbol);
+    if (!flt) throw new Error("no symbol filters");
+    const bePx = _quantize(beLevel, flt.tick, long_ ? "up" : "down");
+    beLevel = Number(bePx);
+    // the new stop must sit on the safe side of the market or Binance triggers it at once
+    if (long_ ? Number(bePx) >= mark : Number(bePx) <= mark) return;
+    const slOld = _quantize(sig.sl, flt.tick, long_ ? "down" : "up");
+    const hedge = await _isHedge(client);
+    const S = getSettings();
+    const common: Record<string, unknown> = {
+      symbol: sig.symbol,
+      side: long_ ? "SELL" : "BUY",
+      closePosition: "true",
+      workingType: S.trigger_on_last_price ? "CONTRACT_PRICE" : "MARK_PRICE",
+      priceProtect: S.trigger_on_last_price ? "FALSE" : "TRUE",
+    };
+    if (hedge) common.positionSide = sig.direction;
+    const oldId = sig.order_ids.sl;
+    beBusyMark(sig.id);
+    if (oldId) await client.cancelAlgoOrder(oldId); // throws on failure: nothing has changed yet
+    let placed: any;
+    try {
+      placed = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: bePx, ...common });
+    } catch (e1) {
+      // never leave the position without a stop: put the original one back
+      try {
+        const back = await client.newAlgoOrder({ type: "STOP_MARKET", triggerPrice: slOld, ...common });
+        sig.order_ids.sl = back.algoId;
+        saveJson(F_SIGNALS, STATE.signals);
+      } catch {
+        const qty = await _positionQty(client, sig.symbol, hedge ? sig.direction : null).catch(() => 0);
+        if (qty > 0) await _flatten(client, sig.symbol, sig.direction, hedge, qty, flt.step).catch(() => undefined);
+        notifyAdmin(`🆘 ${escHtml(stripUsdt(sig.symbol))}: break-even swap failed and the stop could not be restored; position was closed.`);
+      }
+      throw e1;
+    }
+    sig.order_ids.sl = placed.algoId;
+  }
+  sig.sl_orig = sig.sl;
+  sig.sl = beLevel;
+  sig.be_moved = true;
+  saveJson(F_SIGNALS, STATE.signals);
+  log.info("break-even set", sig.symbol, sig.entry);
+  _notify(`🔒 ${escHtml(stripUsdt(sig.symbol))}: stop moved to entry (break-even)`);
+  emitUpdate("signal_update");
+}
+
 export async function closeMonitorLoop(): Promise<void> {
   while (true) {
     try {
       if (openSignals().length > 0) {
         await _closePriceCheck();
+        await _breakevenCheck();
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -3728,7 +3845,7 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
     return;
   }
 
-  if (_ALGO_DEAD.has(slO?.algoStatus)) {
+  if (_ALGO_DEAD.has(slO?.algoStatus) && !_BE_BUSY.has(s.id)) {
     try {
       await _flatten(client, s.symbol, s.direction, hedge, qty);
     } catch (e) {
