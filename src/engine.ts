@@ -2167,7 +2167,9 @@ export function closeSignal(
       }
       log.info("signal closed", s.symbol, status, reason);
       const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${status}`;
-      _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
+      // Only a real TP/SL result goes to everyone; any other close (e.g. admin closed by hand) is admin-only
+      if (status === "TP" || status === "SL") _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
+      else notifyAdmin(`${label} ${escHtml(stripUsdt(s.symbol))}`);
       emitUpdate("signal_close");
       return s;
     }
