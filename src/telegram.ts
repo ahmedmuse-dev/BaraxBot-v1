@@ -2,7 +2,6 @@ import * as APP from "./engine.js";
 
 const log = APP.log;
 
-// ===== Telegram API =====
 async function _api(method: string, payload: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> {
   const token = APP.TELEGRAM_BOT_TOKEN;
   const url = `https://api.telegram.org/bot${token}/${method}`;
@@ -51,7 +50,6 @@ async function _setMenuButton(): Promise<void> {
   });
 }
 
-// ===== Messaging =====
 export async function send(
   chatId: string,
   text: string,
@@ -83,7 +81,6 @@ function _answerCallback(callbackId: string, text = ""): void {
   void _api("answerCallbackQuery", { callback_query_id: callbackId, text });
 }
 
-// ===== Update Handlers =====
 function _handleStart(chatId: string, name: string): void {
   const user = APP.upsertUser(chatId, name);
   const status = user.status;
@@ -110,7 +107,7 @@ function _handleStart(chatId: string, name: string): void {
           inline_keyboard: [
             [
               { text: "✅ Approve", callback_data: `appr:${chatId}` },
-              { text: "🗑 Delete", callback_data: `del:${chatId}` },
+              { text: "🚫 Block", callback_data: `blk:${chatId}` },
             ],
           ],
         }
@@ -140,9 +137,10 @@ function _handleCallback(cb: any): void {
     APP.setUserStatus(target, "approved");
     _answerCallback(callbackId, "Approved.");
     void send(target, "✅ You've been approved! Tap Open Bot below to open your dashboard.");
-  } else if (action === "del") {
-    const r = APP.deleteUser(target);
-    _answerCallback(callbackId, r.ok ? "Deleted." : r.error || "Failed.");
+  } else if (action === "blk") {
+    APP.setUserStatus(target, "blocked");
+    _answerCallback(callbackId, "Blocked.");
+    void send(target, "🚫 Your access has been blocked by the admin.");
   } else {
     _answerCallback(callbackId);
   }
@@ -164,7 +162,6 @@ function _handleMessage(msg: any): void {
   void send(chatId, "Tap Open Bot below for settings, stats and live signals.");
 }
 
-// ===== Polling Loop =====
 export async function pollLoop(): Promise<void> {
   APP.setNotifier(broadcast);
   APP.setDirectNotifier((chatId, text) => {

@@ -5,11 +5,9 @@ import express, { type Request, type Response } from "express";
 import * as APP from "./engine.js";
 import * as MU from "./multiuser.js";
 
-// ===== Config =====
 const DEV_BYPASS_CHAT_ID = (process.env.BARAX_DEV_CHAT_ID || "").trim() || null;
 const INDEX_HTML_PATH = path.join(process.cwd(), "public", "index.html");
 
-// ===== Telegram Authentication =====
 export function validateInitData(initData: string, maxAgeS = 86400) {
   if (!initData || !APP.TELEGRAM_BOT_TOKEN) return null;
   const params = new URLSearchParams(initData);
@@ -73,11 +71,8 @@ function authenticate(req: Request): { chatId: string | null; isAdmin: boolean; 
   return { chatId, isAdmin: APP.isAdmin(chatId), approved: true };
 }
 
-// ===== Express App =====
 export function createApp() {
   const app = express();
-
-  // ===== Middleware =====
   app.use(express.json());
 
   app.use((_req, res, next) => {
@@ -85,7 +80,6 @@ export function createApp() {
     next();
   });
 
-  // ===== Pages & Status =====
   app.get("/", (_req: Request, res: Response) => {
     const html = fs.readFileSync(INDEX_HTML_PATH, "utf-8");
     res.status(200).type("text/html; charset=utf-8").send(html);
@@ -103,7 +97,6 @@ export function createApp() {
     });
   });
 
-  // ===== Signals & Market Data =====
   app.get("/api/signals", async (req: Request, res: Response) => {
     const { chatId, isAdmin, approved } = authenticate(req);
     if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
@@ -156,7 +149,6 @@ export function createApp() {
     return res.json(APP.getStats());
   });
 
-  // ===== Settings & Diagnostics =====
   app.get("/api/settings", (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
@@ -190,7 +182,6 @@ export function createApp() {
     return res.json(APP.DISCOVERY_STATE);
   });
 
-  // ===== Admin Controls =====
   app.post("/api/scan", async (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
@@ -214,13 +205,9 @@ export function createApp() {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
     if (req.body?.confirm !== true) return res.status(400).json({ error: "confirmation required" });
-    const sig = APP.resetSignalData();
-    const ex = MU.resetExecutions();
-    APP.emitUpdate("signals_reset");
-    return res.json({ ok: true, ...sig, user_trades_deleted: ex.deleted, user_trades_kept: ex.kept });
+    return res.json({ ok: true, ...APP.resetSignalData() });
   });
 
-  // ===== Live Stream (SSE) =====
   app.get("/api/stream", (req: Request, res: Response) => {
     const { chatId, isAdmin, approved } = authenticate(req);
     if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
@@ -270,7 +257,9 @@ export function createApp() {
           btc,
           me: isAdmin ? undefined : MU.getMe(chatId),
         });
-      } catch {} finally {
+      } catch {
+        // Ignore transient upstream error on push tick
+      } finally {
         pushing = false;
       }
     };
@@ -300,7 +289,6 @@ export function createApp() {
     });
   });
 
-  // ===== Users Admin =====
   app.get("/api/users", (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
@@ -323,12 +311,6 @@ export function createApp() {
     return res.json({ ok });
   });
 
-  app.post("/api/users/:id/delete", (req: Request, res: Response) => {
-    const { isAdmin } = authenticate(req);
-    if (!isAdmin) return res.status(403).json({ error: "forbidden" });
-    return res.json(APP.deleteUser(String(req.params.id || "")));
-  });
-
   app.post("/api/users/:id/allow", (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });
@@ -336,7 +318,6 @@ export function createApp() {
     return res.json({ ok });
   });
 
-  // ===== Per-User API =====
   app.get("/api/me", (req: Request, res: Response) => {
     const { chatId, approved } = authenticate(req);
     if (!chatId || !approved) return res.status(401).json({ error: "unauthorized" });
@@ -373,7 +354,6 @@ export function createApp() {
     return res.json(await MU.testMyKeys(chatId));
   });
 
-  // ===== Fallback & Error Handling =====
   app.use((_req: Request, res: Response) => {
     res.status(404).json({ error: "not found" });
   });
@@ -387,7 +367,6 @@ export function createApp() {
   return app;
 }
 
-// ===== Server Start =====
 export function serve(port: number): void {
   const app = createApp();
   app.listen(port, "0.0.0.0", () => {
