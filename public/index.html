@@ -327,6 +327,7 @@
     <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
     <symbol id="i-checkc" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
     <symbol id="i-act" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></symbol>
     <symbol id="i-aup" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></symbol>
@@ -821,6 +822,7 @@ const GROUPS = [
     ['int','Pullback window','pullback_lookback'],['float','EMA 9/15 zone (× ATR)','pullback_tol_atr'],
     ['float','Min volume × SMA20','volume_mult_min'],
     ['float','Max distance from EMA9 (ATR)','chase_atr_max'],
+    ['int','Retest wait (5m bars, 0 = off)','retest_bars'],
     ['sub','Market filters'],
     ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
     ['sub','Stop-loss'],
@@ -1120,7 +1122,7 @@ async function renderUsers(m) {
           <span class="u-tag ${live ? 'ok' : ''}">${live ? 'Auto ON' : 'Auto OFF'}${u.open ? ' · ' + u.open + ' open' : ''}</span>
           <span class="sp"></span>
           <div class="toggle ${u.allow_auto ? 'on' : ''}" data-allow="${esc(id)}" title="Allow live auto-trade"><i></i></div>
-          <button class="ib no" data-user-action="block:${esc(id)}" title="Block">${ic('x','sm')}</button>
+          <button class="ib no" data-user-action="delete:${esc(id)}" title="Delete user">${ic('trash','sm')}</button>
         </div></div>`;
     }
     return `<div class="ucard ${blk ? 'blocked' : 'pending'}">
@@ -1129,7 +1131,7 @@ async function renderUsers(m) {
         <span class="pill ${blk ? 'sl' : 'warn'}">${blk ? 'Blocked' : 'Pending'}</span></div>
       <div class="u-foot"><span class="sp"></span>
         <button class="ok" data-user-action="approve:${esc(id)}">${ic('check','sm')}Approve</button>
-        ${blk ? '' : `<button class="no" data-user-action="block:${esc(id)}">${ic('x','sm')}Block</button>`}
+        <button class="no" data-user-action="delete:${esc(id)}">${ic('trash','sm')}Delete</button>
       </div></div>`;
   }).join('') : `<div class="empty">${ic('users')}${USR_F === 'active' ? 'No active users yet.' : 'No pending or blocked users.'}</div>`;
   m.innerHTML = h + '</div>';
@@ -1153,13 +1155,18 @@ async function renderUsers(m) {
     const id = btn.dataset.userAction.slice(idx + 1);
     const run = async () => {
       try {
-        await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status: action==='approve'?'approved':'blocked'})});
-        toast(action==='approve' ? 'User approved ✓' : 'User blocked');
+        if (action === 'delete') {
+          const r = await api('/api/users/' + encodeURIComponent(id) + '/delete', {method:'POST'});
+          toast(r && r.ok ? 'User deleted' : (r?.error || 'Delete failed'));
+        } else {
+          await api('/api/users/' + encodeURIComponent(id) + '/status', {method:'POST', body: JSON.stringify({status:'approved'})});
+          toast('User approved ✓');
+        }
       } catch(e) { toast('Action failed: ' + (e?.message || 'error')); }
       refresh();
     };
-    if (action === 'block') {
-      const msg = 'Block this user?';
+    if (action === 'delete') {
+      const msg = 'Delete this user? Their ID, keys and trade history will be removed.';
       if (tg && tg.showConfirm) tg.showConfirm(msg, ok => ok && run()); else if (confirm(msg)) run();
     } else run();
   }));
