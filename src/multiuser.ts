@@ -549,6 +549,24 @@ export async function testMyKeys(id: string): Promise<{ ok: boolean; error?: str
   }
 }
 
+export function adminDeleteUser(target: string): { ok: boolean; error?: string } {
+  const id = String(target);
+  if (APP.isAdmin(id)) return { ok: false, error: "Cannot delete the admin." };
+  const users = APP.getUsers();
+  if (!users[id]) return { ok: false, error: "User not found." };
+  if (EXECS.some((x) => x.user === id && (x.status === "OPEN" || x.status === "PENDING"))) {
+    return { ok: false, error: "User has an open trade. Wait until it closes." };
+  }
+  delete users[id];
+  APP.saveJson(path.join(APP.DATA_DIR, "users.json"), users);
+  if (UT[id]) {
+    delete UT[id];
+    saveUT();
+  }
+  APP.emitUpdate("user_trade");
+  return { ok: true };
+}
+
 export function adminSetAllow(target: string, allow: boolean): boolean {
   if (!APP.getUsers()[target]) return false;
   const u = ut(target);
