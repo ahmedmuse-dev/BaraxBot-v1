@@ -188,6 +188,7 @@ export interface Settings {
   max_funding_rate_pct: number;
   volume_mult_min: number;
   chase_atr_max: number;
+  retest_bars: number;
   pullback_lookback: number;
   pullback_tol_atr: number;
 
@@ -234,6 +235,7 @@ export const DEFAULTS: Settings = {
   max_funding_rate_pct: 0.05,
   volume_mult_min: 1.0,
   chase_atr_max: 1.3,
+  retest_bars: 6,
   pullback_lookback: 6,
   pullback_tol_atr: 0.25,
 
@@ -327,6 +329,7 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   max_funding_rate_pct: ["float", 0.01, 1.0],
   volume_mult_min: ["float", 0, 10],
   chase_atr_max: ["float", 0.3, 3],
+  retest_bars: ["int", 0, 12],
   pullback_lookback: ["int", 2, 12],
   pullback_tol_atr: ["float", 0.05, 2],
   leverage: ["int", 1, 50],
@@ -1231,7 +1234,7 @@ export type SetupStage = "none" | "pullback" | "pattern" | "confirmed";
 export interface Setup5mResult {
   ok: boolean;
   stage: SetupStage;
-  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended" | "chop";
+  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended" | "chop" | "wait_retest";
   pattern?: EntryPattern;
   patternQ: number;
   price: number;
@@ -1393,55 +1396,85 @@ export function detectSetup5m(c5: Candle[], dir: Dir, S: Settings): Setup5mResul
     return best;
   };
 
+  const R = Math.max(0, Math.trunc(S.retest_bars));
   let failure: Setup5mResult | null = null;
-  for (const s of [n - 1, n - 2]) {
-    const ep = episode(s);
-    if (!ep || !ep.ok) continue;
-    const hit = detectPattern5m(c5, s, dir, zoneTop, zoneBot, e9, e15);
-    if (!hit) continue;
-    const sig = c5[s];
-    let stale = false;
-    for (let i = s + 1; i <= n; i++) {
-      if (long ? c5[i].close < sig.low : c5[i].close > sig.high) stale = true;
-      if (i < n && (long ? c5[i].close > sig.high : c5[i].close < sig.low)) stale = true;
+  for (let b = n; b >= Math.max(1, n - R); b--) {
+    const brk = c5[b];
+    const rangeB = Math.max(brk.high - brk.low, 1e-12);
+    const bodyB = Math.abs(brk.close - brk.open) / rangeB;
+    const locB = long ? (brk.close - brk.low) / rangeB : (brk.high - brk.close) / rangeB;
+    const live = b === n;
+    for (const s of [b - 1, b - 2]) {
+      const ep = episode(s);
+      if (!ep || !ep.ok) continue;
+      const hit = detectPattern5m(c5, s, dir, zoneTop, zoneBot, e9, e15);
+      if (!hit) continue;
+      const sig = c5[s];
+      let stale = false;
+      for (let i = s + 1; i <= b; i++) {
+        if (long ? c5[i].close < sig.low : c5[i].close > sig.high) stale = true;
+        if (i < b && (long ? c5[i].close > sig.high : c5[i].close < sig.low)) stale = true;
+      }
+      for (let i = b + 1; i <= n; i++) {
+        if (long ? c5[i].close < sig.low : c5[i].close > sig.high) stale = true;
+        if (broke(i)) stale = true;
+      }
+      if (stale) continue;
+      let minor = long ? -Infinity : Infinity;
+      for (let i = Math.max(0, b - BOS_BARS); i < b; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
+      const breakLevel = long ? Math.max(minor, sig.high) : Math.min(minor, sig.low);
+      const volRatio = Math.max(volAt(s), volAt(b));
+      const res: Setup5mResult = {
+        ...base, stage: "pattern", pattern: hit.pattern, patternQ: hit.q, breakLevel, start: c5[ep.start].time,
+        extreme: extremeFrom(ep.start, n), touchAtr: touchAtrOf(ep.start, s), volRatio,
+      };
+      const broken = long ? brk.close > breakLevel : brk.close < breakLevel;
+      if (!broken) {
+        if (live) failure ??= { ...res, reason: "no_break" };
+        continue;
+      }
+      const withTrend = long ? brk.close > brk.open : brk.close < brk.open;
+      const beyondEmas = long ? brk.close > Math.max(e9[b], e15[b]) : brk.close < Math.min(e9[b], e15[b]);
+      if (!withTrend || !beyondEmas || bodyB < MIN_BODY_RATIO * 0.75 || locB < 0.5) {
+        if (live) failure = { ...res, reason: "candle" };
+        continue;
+      }
+      if (!(volRatio >= S.volume_mult_min)) {
+        if (live) failure = { ...res, reason: "volume" };
+        continue;
+      }
+      if (Math.abs(brk.close - e9[b]) > S.chase_atr_max * a) {
+        if (live) failure = { ...res, reason: "extended" };
+        continue;
+      }
+      let crosses = 0;
+      for (let i = Math.max(1, n - CHOP_BARS + 1); i <= n; i++) {
+        if (Math.sign(e9[i] - e15[i]) !== Math.sign(e9[i - 1] - e15[i - 1]) && e9[i] !== e15[i]) crosses++;
+      }
+      if (crosses >= CHOP_MAX_CROSSES) {
+        if (live) failure = { ...res, reason: "chop" };
+        continue;
+      }
+      if (R === 0) return { ...res, ok: true, stage: "confirmed", reason: undefined };
+      if (live) {
+        failure = { ...res, reason: "wait_retest" };
+        continue;
+      }
+      const levelTouch = (i: number) => (long ? c5[i].low <= breakLevel + tol : c5[i].high >= breakLevel - tol);
+      const retest = (i: number) => i > b && (touch(i) || levelTouch(i));
+      let retested = false;
+      for (let i = b + 1; i <= n; i++) if (retest(i)) retested = true;
+      const lastWithTrend = long ? last.close > last.open : last.close < last.open;
+      const lastBeyondEmas = long ? last.close > Math.max(e9[n], e15[n]) : last.close < Math.min(e9[n], e15[n]);
+      const rejected =
+        (retest(n) || retest(n - 1)) && lastWithTrend && lastBeyondEmas &&
+        base.bodyRatio >= MIN_BODY_RATIO * 0.75 && base.closeLoc >= 0.5;
+      if (!retested || !rejected || Math.abs(last.close - e9[n]) > S.chase_atr_max * a) {
+        failure = { ...res, reason: "wait_retest" };
+        continue;
+      }
+      return { ...res, ok: true, stage: "confirmed", reason: undefined };
     }
-    if (stale) continue;
-    let minor = long ? -Infinity : Infinity;
-    for (let i = Math.max(0, n - BOS_BARS); i < n; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
-    const breakLevel = long ? Math.max(minor, sig.high) : Math.min(minor, sig.low);
-    const volRatio = Math.max(volAt(s), volAt(n));
-    const res: Setup5mResult = {
-      ...base, stage: "pattern", pattern: hit.pattern, patternQ: hit.q, breakLevel, start: c5[ep.start].time,
-      extreme: extremeFrom(ep.start, n), touchAtr: touchAtrOf(ep.start, s), volRatio,
-    };
-    const broken = long ? last.close > breakLevel : last.close < breakLevel;
-    if (!broken) {
-      failure ??= { ...res, reason: "no_break" };
-      continue;
-    }
-    const withTrend = long ? last.close > last.open : last.close < last.open;
-    const beyondEmas = long ? last.close > Math.max(e9[n], e15[n]) : last.close < Math.min(e9[n], e15[n]);
-    if (!withTrend || !beyondEmas || base.bodyRatio < MIN_BODY_RATIO * 0.75 || base.closeLoc < 0.5) {
-      failure = { ...res, reason: "candle" };
-      continue;
-    }
-    if (!(volRatio >= S.volume_mult_min)) {
-      failure = { ...res, reason: "volume" };
-      continue;
-    }
-    if (Math.abs(last.close - e9[n]) > S.chase_atr_max * a) {
-      failure = { ...res, reason: "extended" };
-      continue;
-    }
-    let crosses = 0;
-    for (let i = Math.max(1, n - CHOP_BARS + 1); i <= n; i++) {
-      if (Math.sign(e9[i] - e15[i]) !== Math.sign(e9[i - 1] - e15[i - 1]) && e9[i] !== e15[i]) crosses++;
-    }
-    if (crosses >= CHOP_MAX_CROSSES) {
-      failure = { ...res, reason: "chop" };
-      continue;
-    }
-    return { ...res, ok: true, stage: "confirmed", reason: undefined };
   }
   if (failure && failure.reason !== "no_break") return failure;
 
@@ -2504,6 +2537,11 @@ export async function evaluateCoin(
         count("pullback");
         coin.setup_state = "APPROACHING";
         coin.invalid_reason = `${pat} break too far from EMA9 (no chasing)`;
+        break;
+      case "wait_retest":
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break done; waiting for retest of EMA 9/15 and a rejection candle`;
         break;
       case "chop":
         count("pullback");
@@ -3819,6 +3857,32 @@ export function setUserStatus(chatId: string, status: string): boolean {
   users[id].status = status;
   saveJson(F_USERS, users);
   return true;
+}
+
+interface UserDeleteHandler {
+  guard: (id: string) => string | null;
+  cleanup: (id: string) => void;
+}
+const _userDeleteHandlers: UserDeleteHandler[] = [];
+
+export function registerUserDeleteHandler(h: UserDeleteHandler): void {
+  _userDeleteHandlers.push(h);
+}
+
+export function deleteUser(chatId: string): { ok: boolean; error?: string } {
+  const id = String(chatId);
+  if (isAdmin(id)) return { ok: false, error: "The admin cannot be deleted." };
+  const users = getUsers();
+  if (!users[id]) return { ok: false, error: "User not found." };
+  for (const h of _userDeleteHandlers) {
+    const err = h.guard(id);
+    if (err) return { ok: false, error: err };
+  }
+  delete users[id];
+  saveJson(F_USERS, users);
+  for (const h of _userDeleteHandlers) h.cleanup(id);
+  emitUpdate("users");
+  return { ok: true };
 }
 
 export function userStatus(chatId: string): string {

@@ -323,6 +323,12 @@ export function createApp() {
     return res.json({ ok });
   });
 
+  app.post("/api/users/:id/delete", (req: Request, res: Response) => {
+    const { isAdmin } = authenticate(req);
+    if (!isAdmin) return res.status(403).json({ error: "forbidden" });
+    return res.json(APP.deleteUser(String(req.params.id || "")));
+  });
+
   app.post("/api/users/:id/allow", (req: Request, res: Response) => {
     const { isAdmin } = authenticate(req);
     if (!isAdmin) return res.status(403).json({ error: "forbidden" });

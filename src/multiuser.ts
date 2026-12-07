@@ -599,6 +599,16 @@ export async function testMyKeys(id: string): Promise<{ ok: boolean; error?: str
   }
 }
 
+APP.registerUserDeleteHandler({
+  guard: (id) => (EXECS.some((x) => x.user === id && x.status === "OPEN") ? "This user has an open trade. Wait until it closes, then delete." : null),
+  cleanup: (id) => {
+    delete UT[id];
+    saveUT();
+    EXECS = EXECS.filter((x) => x.user !== id);
+    saveExecs();
+  },
+});
+
 // ===== Admin API =====
 export function adminSetAllow(target: string, allow: boolean): boolean {
   if (!APP.getUsers()[target]) return false;

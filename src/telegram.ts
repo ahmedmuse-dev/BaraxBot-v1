@@ -110,7 +110,7 @@ function _handleStart(chatId: string, name: string): void {
           inline_keyboard: [
             [
               { text: "✅ Approve", callback_data: `appr:${chatId}` },
-              { text: "🚫 Block", callback_data: `blk:${chatId}` },
+              { text: "🗑 Delete", callback_data: `del:${chatId}` },
             ],
           ],
         }
@@ -140,10 +140,9 @@ function _handleCallback(cb: any): void {
     APP.setUserStatus(target, "approved");
     _answerCallback(callbackId, "Approved.");
     void send(target, "✅ You've been approved! Tap Open Bot below to open your dashboard.");
-  } else if (action === "blk") {
-    APP.setUserStatus(target, "blocked");
-    _answerCallback(callbackId, "Blocked.");
-    void send(target, "🚫 Your access has been blocked by the admin.");
+  } else if (action === "del") {
+    const r = APP.deleteUser(target);
+    _answerCallback(callbackId, r.ok ? "Deleted." : r.error || "Failed.");
   } else {
     _answerCallback(callbackId);
   }
