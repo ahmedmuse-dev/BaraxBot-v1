@@ -900,7 +900,7 @@ interface WsLike {
   onerror: ((ev: unknown) => void) | null;
 }
 
-const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/stream";
+const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/market/stream";
 const WS_FRESH_MS = 5_000;
 const WS_KLINE_KEEP = 500;
 
@@ -2740,8 +2740,10 @@ export async function reevaluatePool(force = false, rejected?: ScanFunnelStats["
           try {
             return (await evaluateCoin(coin, S, "rank", ctx, rejected)).coin;
           } catch (e) {
-            log.debug("[RANK] eval failed", coin.symbol, e instanceof Error ? e.message : e);
-            return { ...coin, last_eval_ts: nowMs() };
+            const msg = e instanceof Error ? e.message : String(e);
+            log.debug("[RANK] eval failed", coin.symbol, msg);
+            recordDiagnostic("scanner", "warn", msg, coin.symbol);
+            return { ...coin, last_eval_ts: nowMs(), invalid_reason: `Binance data error: ${msg.slice(0, 90)}` };
           }
         })
       );
@@ -2917,7 +2919,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       for (const res of results) {
         if (!res.outcome) {
           // Binance/network error: keep the coin and retry on the next cycle
-          keptItems.push(res.item);
+          keptItems.push({ ...res.item, invalid_reason: "Binance data error; retrying (see Diagnostics)" });
           continue;
         }
         const { coin, candidate, barTs: evalBarTs } = res.outcome;
