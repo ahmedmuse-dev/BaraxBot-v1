@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import * as APP from "./strategy_engine.js";
-import { BinanceFuturesClient, BinanceError, type SignalRecord, type Settings } from "./strategy_engine.js";
+import * as APP from "./engine.js";
+import { BinanceFuturesClient, BinanceError, type SignalRecord, type Settings } from "./engine.js";
 
 // ---------------------------------------------------------------------------
 // Multi-user auto-trade.
 // - Each approved user can store their own Binance (LIVE) API keys, encrypted at rest.
 // - Signals stay global; every eligible user executes them on their own account.
-// - Admin keeps using the env keys + global settings (handled inside strategy_engine.ts).
+// - Admin keeps using the env keys + global settings (handled inside engine.ts).
 // ---------------------------------------------------------------------------
 
 const F_USER_TRADE = path.join(APP.DATA_DIR, "user_trade.json");

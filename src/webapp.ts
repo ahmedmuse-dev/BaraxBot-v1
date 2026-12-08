@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express, { type Request, type Response } from "express";
-import * as APP from "./strategy_engine.js";
+import * as APP from "./engine.js";
 import * as MU from "./multiuser.js";
 
 const DEV_BYPASS_CHAT_ID = (process.env.BARAX_DEV_CHAT_ID || "").trim() || null;
