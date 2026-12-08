@@ -161,12 +161,12 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 11;
+export const SETTINGS_VER = 12;
 
 export interface Settings {
   settings_ver: number;
 
-  // Scanner (top 100 active coins -> best 30 shortlist)
+  // Smart Market Radar (Top 50 tradable contracts -> best 50 priority coins)
   discovery_interval_hours: number;
   discovery_pool_size: number;
   priority_watchlist_size: number;
@@ -213,9 +213,9 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   settings_ver: SETTINGS_VER,
 
-  discovery_interval_hours: 0.5,
-  discovery_pool_size: 100,
-  priority_watchlist_size: 30,
+  discovery_interval_hours: 4,
+  discovery_pool_size: 50,
+  priority_watchlist_size: 50,
   reeval_interval_min: 15,
   opportunity_ttl_min: 120,
   enable_major: true,
@@ -298,6 +298,16 @@ export function getSettings(): Settings {
       // require the broader legacy migration above.
       if (oldVer < 9 && Number(raw.discovery_interval_hours) === 1) {
         s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+      }
+      // Smart Market Radar: use the user's selected Top 50 universe, refreshed every 4 hours.
+      // This is an intentional product-default migration; preserve unrelated admin settings.
+      if (oldVer < 12) {
+        Object.assign(s, {
+          discovery_interval_hours: 4,
+          discovery_pool_size: 50,
+          priority_watchlist_size: 50,
+          reeval_interval_min: 15,
+        });
       }
       // EMA 9/15/200: pullback window, zone, SL buffer and volume now use the 5M timeframe.
       if (oldVer < 11) {
@@ -1649,7 +1659,7 @@ export function buildSignal(symbol: string, dir: Dir, st: Setup5mResult, ctx: Si
 }
 
 // ---------------------------------------------------------------------------
-// Market Discovery (top 100 active coins) -> Priority Watchlist (best 30) -> 5M monitoring
+// Smart Market Radar (Top 50 tradable contracts) -> best 50 priority coins -> 5M monitoring
 // ---------------------------------------------------------------------------
 export interface WatchlistRow {
   symbol: string;
@@ -2760,14 +2770,14 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
     const S = getSettings();
     const rejected = newRejected();
 
-    // Stage 1: market discovery (top 100 active tradable coins, every few hours)
+    // Stage 1: market discovery (Top 50 active tradable contracts, every 4 hours)
     const discIntervalMs = Math.max(0.5, Number(S.discovery_interval_hours || 4)) * 3_600_000;
     const didDiscovery = !DISCOVERY_STATE.pool.length || nowMs() - DISCOVERY_STATE.ts >= discIntervalMs;
     if (didDiscovery) {
       await runMarketDiscovery(true);
     }
 
-    // Stage 2: 15-minute ranking of the pool -> best 30 coins (Priority Watchlist)
+    // Stage 2: 15-minute ranking of the pool -> best 50 coins (Priority Watchlist)
     const reevalMs = Math.max(5, Number(S.reeval_interval_min || 15)) * 60_000;
     const didReeval =
       didDiscovery || !WATCHLIST_STATE.items.length || nowMs() - DISCOVERY_STATE.last_reeval_ts >= reevalMs;
@@ -2786,7 +2796,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
     const ctx: EvalCtx = { funding: await _fundingMap(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
 
     // Stage 3: evaluate every coin in the discovered pool on each closed 5M bar.
-    // The 30-item watchlist is a display/priority shortlist, never a hard scan boundary.
+    // The 50-item watchlist is a display/priority shortlist, never a hard scan boundary.
     const keptItems: PriorityWatchlistEntry[] = [];
     const removedReasons = new Map<string, string>();
     const confirmedCandidates: Array<{ cand: SignalRecord; barTs: number }> = [];
