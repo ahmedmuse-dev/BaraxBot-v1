@@ -2911,7 +2911,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
             const msg = e instanceof Error ? e.message : String(e);
             log.debug("[MONITOR]", item.symbol, msg);
             recordDiagnostic("scanner", "warn", msg, item.symbol);
-            return { item, outcome: null };
+            return { item, outcome: null, error: msg };
           }
         })
       );
@@ -2919,7 +2919,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       for (const res of results) {
         if (!res.outcome) {
           // Binance/network error: keep the coin and retry on the next cycle
-          keptItems.push({ ...res.item, invalid_reason: "Binance data error; retrying (see Diagnostics)" });
+          keptItems.push({ ...res.item, invalid_reason: `Binance data error: ${String(res.error ?? "").slice(0, 140)}` });
           continue;
         }
         const { coin, candidate, barTs: evalBarTs } = res.outcome;
