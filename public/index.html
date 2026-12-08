@@ -230,7 +230,7 @@
   .ib.ok{color:var(--green);border-color:rgba(74,222,128,.35);} .ib.no{color:var(--red);border-color:rgba(255,93,115,.35);}
 
 
-  /* Admin user management styles */
+  /* users v2 */
   .u-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px;}
   .u-sum div{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:10px 6px;text-align:center;min-width:0;}
   .u-sum b{display:block;font-size:clamp(15px,4.6vw,19px);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -788,8 +788,8 @@ const GROUPS = [
     ['sub','Coin categories'],
     ['toggle','Major','enable_major'],['toggle','Altcoins','enable_altcoin'],['toggle','Meme','enable_meme'],['toggle','AI','enable_ai'],
     ['sub','Discovery & watchlist'],
-    ['float','Radar refresh (hours)','discovery_interval_hours'],['int','Radar coin pool','discovery_pool_size'],
-    ['int','Priority watchlist size','priority_watchlist_size'],['int','Re-evaluate (min)','reeval_interval_min'],
+    ['float','Refresh universe (hrs)','discovery_interval_hours'],['int','Pool size','discovery_pool_size'],
+    ['int','Shortlist size','priority_watchlist_size'],['int','Re-evaluate (min)','reeval_interval_min'],
     ['int','Opportunity expiry (min)','opportunity_ttl_min'],
     ['sub','Liquidity filters'],
     ['float','Min 24h volume','min_volume_usdt'],['float','Max spread %','max_spread_pct']]],
