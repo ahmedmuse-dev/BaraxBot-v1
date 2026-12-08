@@ -1,5 +1,5 @@
 import "dotenv/config";
-import * as APP from "./src/strategy_engine.js";
+import * as APP from "./src/engine.js";
 import * as telegram from "./src/telegram.js";
 import * as webapp from "./src/webapp.js";
 
