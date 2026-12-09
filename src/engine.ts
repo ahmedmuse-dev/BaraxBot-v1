@@ -1550,6 +1550,8 @@ export interface SignalRecord {
   testnet?: boolean;
   hedge?: boolean;
   exec_ts?: number;
+  be?: boolean; // stop already moved to entry (breakeven)
+  be_ts?: number;
 }
 
 export function fmtPx(p: number | string): string {
@@ -2139,6 +2141,56 @@ export function addSignal(sig: SignalRecord): void {
   emitUpdate("signal_open");
 }
 
+// Breakeven: once price has covered BE_PROGRESS of the way to TP, the stop moves to entry (+ fee buffer)
+export const BE_PROGRESS = 0.6;
+export const BE_FEE_BUFFER_PCT = 0.1;
+
+export function beReached(direction: string, entry: number, tp: number, price: number): boolean {
+  const span = tp - entry;
+  if (!Number.isFinite(price) || !(price > 0) || !span) return false;
+  return (price - entry) / span >= BE_PROGRESS;
+}
+
+export function beLevel(direction: string, entry: number): number {
+  const off = entry * (BE_FEE_BUFFER_PCT / 100);
+  return round8(direction === "LONG" ? entry + off : entry - off);
+}
+
+/** Places the new stop first, then cancels the old one, so the position is never unprotected. Returns the new algoId. */
+export async function moveStopOnExchange(
+  client: BinanceFuturesClient,
+  symbol: string,
+  direction: string,
+  hedge: boolean,
+  newSl: number,
+  oldSlId: unknown,
+  lastPrice: boolean
+): Promise<unknown> {
+  const flt = await _symbolFilters(client, symbol);
+  if (!flt) throw new Error("no symbol filters");
+  const long_ = direction === "LONG";
+  const px = _quantize(newSl, flt.tick, long_ ? "up" : "down");
+  const params: Record<string, unknown> = {
+    symbol,
+    side: long_ ? "SELL" : "BUY",
+    closePosition: "true",
+    workingType: lastPrice ? "CONTRACT_PRICE" : "MARK_PRICE",
+    priceProtect: lastPrice ? "FALSE" : "TRUE",
+    type: "STOP_MARKET",
+    triggerPrice: px,
+  };
+  if (hedge) params.positionSide = direction;
+  const n = await client.newAlgoOrder(params);
+  if (oldSlId) {
+    try {
+      await client.cancelAlgoOrder(oldSlId as any);
+    } catch {
+      // old stop already gone
+    }
+  }
+  return n.algoId;
+}
+
 export function closeSignal(
   sigId: string,
   status: string,
@@ -2147,6 +2199,7 @@ export function closeSignal(
 ): SignalRecord | null {
   for (const s of STATE.signals) {
     if (s.id === sigId && s.status === "OPEN") {
+      if (status === "SL" && s.be) status = "BE";
       s.status = status;
       s.closed_ts = nowMs();
       s.close_price = closePrice;
@@ -2166,7 +2219,7 @@ export function closeSignal(
         void _cancelProtectiveOrders(s.symbol, s.testnet);
       }
       log.info("signal closed", s.symbol, status, reason);
-      const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${status}`;
+      const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : status === "BE" ? "🔒 Breakeven" : `⚪ ${status}`;
       _notify(`${label} ${escHtml(stripUsdt(s.symbol))}`);
       emitUpdate("signal_close");
       return s;
@@ -2235,6 +2288,13 @@ async function _closePriceCheck(): Promise<void> {
     const entry = markMap.get(s.symbol);
     if (!entry || !Number.isFinite(entry.markPrice) || entry.markPrice <= 0) continue;
     const price = entry.markPrice;
+    if (!s.be && beReached(s.direction, s.entry, s.tp, price)) {
+      s.sl = beLevel(s.direction, s.entry);
+      s.be = true;
+      s.be_ts = nowMs();
+      saveJson(F_SIGNALS, STATE.signals);
+      log.info("breakeven", s.symbol, s.sl);
+    }
     if (s.direction === "LONG") {
       if (price <= s.sl) closeSignal(s.id, "SL", price);
       else if (price >= s.tp) closeSignal(s.id, "TP", price);
@@ -2255,7 +2315,7 @@ const _WICK_REST_TS = new Map<string, number>();
 async function _wickCheck(s: SignalRecord): Promise<void> {
   // Skip the candle the signal was created in: part of it happened before entry
   const firstFull = Math.floor(Number(s.created_ts) / 60_000) * 60_000 + 60_000;
-  const from = Math.max(firstFull, _WICK_FROM.get(s.id) ?? 0);
+  const from = Math.max(firstFull, _WICK_FROM.get(s.id) ?? 0, s.be ? Math.floor(Number(s.be_ts || 0) / 60_000) * 60_000 + 60_000 : 0);
   if (nowMs() < from) return;
   let rows: any[];
   const m1 = WS.connected && WS.subs.has(`${s.symbol.toLowerCase()}@kline_1m`) ? WS.m1.get(s.symbol) : undefined;
@@ -3587,7 +3647,7 @@ export function outcomeFromPrice(
  * The signal belongs to everyone, so it is NOT closed: auto-trade is detached and normal
  * price tracking (mark + 1m wick since creation) decides TP/SL for all users.
  */
-function _detachAutoTrade(s: SignalRecord, why: string): void {
+function _detachAutoTrade(s: SignalRecord, why: string, manual = true): void {
   const orig = STATE.signals.find((x) => x.id === s.id);
   if (!orig || orig.status !== "OPEN") return;
   orig.auto_trade = false;
@@ -3595,10 +3655,13 @@ function _detachAutoTrade(s: SignalRecord, why: string): void {
   saveJson(F_SIGNALS, STATE.signals);
   log.info("auto-trade detached", s.symbol, why);
   recordDiagnostic("binance", "warn", `Auto-trade detached (${why}); signal stays open`, s.symbol);
-  notifyAdmin(
-    `ℹ️ ${escHtml(stripUsdt(s.symbol))}: your Binance position ended (${escHtml(why)}). ` +
-      `The signal stays open for users and will close at TP/SL.`
-  );
+  // Only tell the admin when he really closed it by hand (both stop orders were still live)
+  if (manual) {
+    notifyAdmin(
+      `ℹ️ ${escHtml(stripUsdt(s.symbol))}: your Binance position ended (${escHtml(why)}). ` +
+        `The signal stays open for users and will close at TP/SL.`
+    );
+  }
   emitUpdate("signal_update");
 }
 
@@ -3664,7 +3727,8 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
     if (out) {
       closeSignal(s.id, out, out === "TP" ? Number(s.tp) : Number(s.sl), "(position gone, price past level)");
     } else {
-      _detachAutoTrade(s, "position closed on exchange");
+      const live = (o: any) => String(o?.algoStatus || "").toUpperCase() === "NEW";
+      _detachAutoTrade(s, "position closed on exchange", live(slO) && live(tpO));
     }
     return;
   }
@@ -3684,6 +3748,31 @@ async function _reconcileSignal(s: SignalRecord): Promise<void> {
     }
     _detachAutoTrade(s, "stop order lost, position flattened");
     return;
+  }
+
+  // Breakeven: 60% of the way to TP -> stop moves to entry (+ fee buffer) on Binance too
+  if (!s.be && oidSl) {
+    const px = wsMark(s.symbol) ?? (await _lastPrice(client, s));
+    if (beReached(s.direction, s.entry, s.tp, px)) {
+      const newSl = beLevel(s.direction, s.entry);
+      try {
+        const newId = await moveStopOnExchange(
+          client, s.symbol, s.direction, hedge, newSl, oidSl, Boolean(getSettings().trigger_on_last_price)
+        );
+        const orig = STATE.signals.find((x) => x.id === s.id);
+        if (orig && orig.status === "OPEN") {
+          orig.order_ids = { ...orig.order_ids, sl: newId };
+          orig.sl = newSl;
+          orig.be = true;
+          orig.be_ts = nowMs();
+          saveJson(F_SIGNALS, STATE.signals);
+          emitUpdate("signal_update");
+        }
+        log.info("breakeven", s.symbol, newSl);
+      } catch (e) {
+        recordDiagnostic("binance", "warn", `Breakeven move failed: ${e instanceof Error ? e.message : e}`, s.symbol);
+      }
+    }
   }
 
   // Recover missing TP algo order if it was externally canceled/expired while position is still open
