@@ -29,6 +29,9 @@ export interface ScalpConfig {
   maxSlPct: number;
   minRr: number;
   minScore: number;
+  maxVwapDistanceAtr: number;
+  structureLookback: number;
+  tpObstacleBufferAtr: number;
 }
 
 export const DEFAULT_SCALP_CONFIG: ScalpConfig = {
@@ -43,20 +46,23 @@ export const DEFAULT_SCALP_CONFIG: ScalpConfig = {
   rsiShortMax: 48,
   rsiOversold: 25,
   volumeSmaPeriod: 20,
-  volumeMultMin: 1.3,
+  volumeMultMin: 1.5,
   atrPeriod: 14,
-  minBodyRatio: 0.45,
-  minCloseLoc: 0.6,
+  minBodyRatio: 0.5,
+  minCloseLoc: 0.68,
   whipsawLookback: 10,
-  maxWhipsawCrosses: 3,
+  maxWhipsawCrosses: 2,
   maxSpreadPct: 0.08,
   cooldownMinutes: 20,
   slAtrMult: 0.35,
   minRiskAtr: 0.6,
   minRiskPct: 0.2,
-  maxSlPct: 2.0,
-  minRr: 2.0,
-  minScore: 75,
+  maxSlPct: 1.0,
+  minRr: 1.6,
+  minScore: 78,
+  maxVwapDistanceAtr: 2.2,
+  structureLookback: 24,
+  tpObstacleBufferAtr: 0.1,
 };
 
 export type ScalpFilterStatus =
@@ -70,6 +76,9 @@ export type ScalpFilterStatus =
   | "LOW_VOLUME"
   | "WEAK_CANDLE"
   | "RR_OR_SL"
+  | "ENTRY_TOO_EXTENDED"
+  | "NO_FOLLOW_THROUGH"
+  | "TP_BLOCKED"
   | "LOW_SCORE";
 
 export interface SymbolScalpState {
@@ -433,6 +442,33 @@ export function stepScalpState(
   return state;
 }
 
+/** Find the nearest confirmed local swing level in the direction of the target.
+ * The latest two candles are excluded so the current breakout candle cannot
+ * manufacture its own resistance/support level.
+ */
+function nearestTargetObstacle(
+  candles: Candle[],
+  direction: ScalpDir,
+  entry: number,
+  lookback: number
+): number | null {
+  const end = candles.length - 2;
+  const start = Math.max(2, end - Math.max(6, lookback));
+  let nearest: number | null = null;
+  for (let i = start; i <= end - 2; i++) {
+    const c = candles[i];
+    const isPivot = direction === "LONG"
+      ? c.high >= candles[i - 1].high && c.high >= candles[i - 2].high && c.high > candles[i + 1].high && c.high > candles[i + 2].high
+      : c.low <= candles[i - 1].low && c.low <= candles[i - 2].low && c.low < candles[i + 1].low && c.low < candles[i + 2].low;
+    if (!isPivot) continue;
+    const level = direction === "LONG" ? c.high : c.low;
+    const ahead = direction === "LONG" ? level > entry : level < entry;
+    if (!ahead) continue;
+    if (nearest === null || (direction === "LONG" ? level < nearest : level > nearest)) nearest = level;
+  }
+  return nearest;
+}
+
 /**
  * Evaluate the current SymbolScalpState for a LONG or SHORT momentum scalp signal.
  */
@@ -567,7 +603,29 @@ export function evaluateScalpSignal(
     };
   }
 
-  // 7. Volume spike filter
+  // 7. Reject late entries that are already stretched far from VWAP.
+  const vwapDistanceAtr = Math.abs(last.close - state.vwap) / state.atr;
+  if (vwapDistanceAtr > cfg.maxVwapDistanceAtr) {
+    return {
+      ...baseEval,
+      filterStatus: "ENTRY_TOO_EXTENDED",
+      reason: `Entry extended ${vwapDistanceAtr.toFixed(2)} ATR from VWAP (max ${cfg.maxVwapDistanceAtr})`,
+    };
+  }
+
+  // Require a close beyond the previous candle's extreme. This helps reject
+  // momentum-looking candles that fail to take nearby structure.
+  const previous = state.candles[state.candles.length - 2];
+  const followThrough = long ? last.close > previous.high : last.close < previous.low;
+  if (!followThrough) {
+    return {
+      ...baseEval,
+      filterStatus: "NO_FOLLOW_THROUGH",
+      reason: `No ${dir} follow-through beyond previous candle`,
+    };
+  }
+
+  // 8. Volume spike filter
   if (volRatio < cfg.volumeMultMin) {
     return {
       ...baseEval,
@@ -605,6 +663,24 @@ export function evaluateScalpSignal(
     };
   }
 
+  // Do not publish a mathematically attractive TP when a nearby confirmed
+  // swing high/low is likely to obstruct the target first.
+  const obstacle = nearestTargetObstacle(state.candles, dir, entry, cfg.structureLookback);
+  const obstacleBuffer = cfg.tpObstacleBufferAtr * state.atr;
+  const targetBlocked = obstacle !== null && (long
+    ? obstacle <= tp + obstacleBuffer
+    : obstacle >= tp - obstacleBuffer);
+  if (targetBlocked) {
+    return {
+      ...baseEval,
+      entry: round8(entry),
+      sl: round8(sl),
+      tp: round8(tp),
+      filterStatus: "TP_BLOCKED",
+      reason: `TP blocked by nearby ${long ? "resistance" : "support"} at ${round8(obstacle as number)}`,
+    };
+  }
+
   // 9. Confidence Score (0..100)
   const emaSepAtr = Math.abs(state.emaFast - state.emaSlow) / state.atr;
   const emaMomentumQ = clamp01(emaSepAtr / 0.8);
@@ -621,14 +697,19 @@ export function evaluateScalpSignal(
   const volQ = clamp01(0.45 + 0.55 * ((volRatio - cfg.volumeMultMin) / 1.2));
   const candleQ = (clamp01((bodyRatio - 0.35) / 0.45) + clamp01((closeLoc - 0.5) / 0.45)) / 2;
   const liqQ = clamp01((opts.liquidityScore ?? 70) / 100);
+  const targetRoomAtr = obstacle === null
+    ? 1
+    : Math.max(0, (long ? obstacle - entry : entry - obstacle) / Math.max(state.atr, 1e-12));
+  const targetRoomQ = clamp01(targetRoomAtr / Math.max(1, cfg.minRr * (risk / state.atr)));
 
   const confidence = round1(
-    25 * emaMomentumQ +
-      20 * vwapQ +
-      20 * rsiQ +
+    22 * emaMomentumQ +
+      18 * vwapQ +
+      18 * rsiQ +
       15 * volQ +
       15 * candleQ +
-      5 * liqQ
+      5 * liqQ +
+      7 * targetRoomQ
   );
 
   if (confidence < cfg.minScore) {

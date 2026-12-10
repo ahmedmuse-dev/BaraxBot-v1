@@ -44,7 +44,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "version 5 (EMA+VWAP/RSI)";
+export const BUILD = "version 6 (EMA+VWAP/RSI entry quality)";
 export const BINANCE_MARKET_TYPE: "futures" | "spot" =
   (process.env.BINANCE_MARKET_TYPE || "futures").trim().toLowerCase() === "spot" ? "spot" : "futures";
 export const BINANCE_SCALP_INTERVAL = (process.env.BINANCE_SCALP_INTERVAL || "5m").trim() || "5m";
@@ -358,7 +358,10 @@ export function scalpConfigFromSettings(S: Settings): ScalpConfig {
     minRiskPct: 0.2,
     maxSlPct: Number(S.max_sl_pct ?? 2.0),
     minRr: Number(S.min_rr ?? 2.0),
-    minScore: Number(S.min_score ?? 75),
+    minScore: Number(S.min_score ?? 78),
+    maxVwapDistanceAtr: 2.2,
+    structureLookback: 24,
+    tpObstacleBufferAtr: 0.1,
   };
 }
 
@@ -2505,7 +2508,16 @@ export async function evaluateCoin(
         coin.setup_state = "APPROACHING";
         break;
       case "RR_OR_SL":
+      case "TP_BLOCKED":
         count("rr_or_sl");
+        coin.setup_state = "APPROACHING";
+        break;
+      case "ENTRY_TOO_EXTENDED":
+        count("low_score");
+        coin.setup_state = "APPROACHING";
+        break;
+      case "NO_FOLLOW_THROUGH":
+        count("candle");
         coin.setup_state = "APPROACHING";
         break;
       case "LOW_SCORE":
