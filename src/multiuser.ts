@@ -54,7 +54,6 @@ export interface Execution {
   pnl_pct: number | null;
   pnl_usdt: number | null;
   exec_error?: string;
-  be?: boolean;
 }
 
 export const USER_DEFAULTS: UserTradeSettings = {
@@ -283,7 +282,6 @@ function onSignalOpen(sig: SignalRecord): void {
 
 // ---- reconcile ------------------------------------------------------------
 function closeExec(e: Execution, status: string, px: number, note = ""): void {
-  if (status === "SL" && e.be) status = "BE";
   e.status = status;
   e.closed_ts = Date.now();
   e.close_price = px;
@@ -295,7 +293,7 @@ function closeExec(e: Execution, status: string, px: number, note = ""): void {
   saveExecs();
   const B = base(e.symbol);
   const pnl = e.pnl_usdt !== null ? ` · ${signed(e.pnl_usdt)} USDT` : "";
-  const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : status === "BE" ? "🔒 Breakeven" : `⚪ ${note || status}`;
+  const label = status === "TP" ? "✅ TP Hit" : status === "SL" ? "❌ SL Hit" : `⚪ ${note || status}`;
   dm(e.user, `${label} ${B}${pnl}`); // only this user; the global signal is untouched
   APP.emitUpdate("exec");
 }
@@ -380,25 +378,6 @@ async function reconcileExec(e: Execution): Promise<void> {
     }
     closeExec(e, "CLOSED", await lastPx(client, e), "Closed (stop order lost)");
     return;
-  }
-
-  // Breakeven: 60% of the way to TP -> this user's stop moves to entry (+ fee buffer)
-  if (!e.be && ids.sl) {
-    const px = APP.wsMark(e.symbol) ?? (await lastPx(client, e));
-    if (APP.beReached(e.direction, e.entry, e.tp, px)) {
-      const newSl = APP.beLevel(e.direction, e.entry);
-      try {
-        const newId = await APP.moveStopOnExchange(
-          client, e.symbol, e.direction, hedge, newSl, ids.sl, ut(e.user).settings.trigger_on_last_price
-        );
-        e.order_ids = { ...e.order_ids, sl: newId };
-        e.sl = newSl;
-        e.be = true;
-        saveExecs();
-      } catch {
-        // retry next loop
-      }
-    }
   }
 
   if (ids.tp && APP._ALGO_DEAD.has(tpO?.algoStatus)) {
