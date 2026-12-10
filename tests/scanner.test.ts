@@ -9,8 +9,10 @@ process.env.DATA_DIR = TEST_DATA_DIR;
 
 type EngineModule = typeof import("../src/engine.js");
 type ScalperModule = typeof import("../src/scalper.js");
+type NewsModule = typeof import("../src/news.js");
 let engine: EngineModule;
 let scalper: ScalperModule;
+let news: NewsModule;
 
 interface Candle {
   time: number;
@@ -84,6 +86,7 @@ describe("BaraxBot EMA + VWAP / RSI Momentum Scalper", () => {
   before(async () => {
     engine = await import("../src/engine.js");
     scalper = await import("../src/scalper.js");
+    news = await import("../src/news.js");
   });
 
   after(() => {
@@ -318,5 +321,41 @@ describe("BaraxBot EMA + VWAP / RSI Momentum Scalper", () => {
         // ignore cleanup error
       }
     }
+  });
+
+  it("8. Groups High-Impact USD economic news alerts and prevents duplicate notifications", () => {
+    const cpiTime = Date.UTC(2026, 11, 10, 19, 30, 0);
+    const events = [
+      { title: "Core CPI m/m", country: "USD", date: new Date(cpiTime).toISOString(), impact: "High" },
+      { title: "Core CPI y/y", country: "USD", date: new Date(cpiTime).toISOString(), impact: "High" },
+      { title: "CPI m/m", country: "USD", date: new Date(cpiTime).toISOString(), impact: "High" },
+      { title: "CPI y/y", country: "USD", date: new Date(cpiTime).toISOString(), impact: "High" },
+      { title: "Minor Speech", country: "USD", date: new Date(cpiTime).toISOString(), impact: "Low" },
+      { title: "EUR Rate", country: "EUR", date: new Date(cpiTime).toISOString(), impact: "High" },
+    ];
+    const sent: Record<string, number> = {};
+    const messages: string[] = [];
+
+    // 25 minutes before release -> 1 grouped alert with all 4 High-Impact USD items
+    const count1 = news.processEconomicEvents(events, (m) => messages.push(m), {
+      nowMs: cpiTime - 25 * 60_000,
+      leadMinutes: 30,
+      sentMap: sent,
+    });
+    assert.equal(count1, 1);
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0].includes("Core CPI m/m"));
+    assert.ok(messages[0].includes("CPI y/y"));
+    assert.ok(!messages[0].includes("Minor Speech"));
+    assert.ok(!messages[0].includes("EUR Rate"));
+
+    // Subsequent poll for the same event must not duplicate
+    const count2 = news.processEconomicEvents(events, (m) => messages.push(m), {
+      nowMs: cpiTime - 10 * 60_000,
+      leadMinutes: 30,
+      sentMap: sent,
+    });
+    assert.equal(count2, 0);
+    assert.equal(messages.length, 1);
   });
 });

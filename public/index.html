@@ -750,7 +750,7 @@ function updateWatchlist() {
     const fl = okP ? flash('W'+w.symbol, lp) : '';
     const st = w.setup_state || 'BUILDING';
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
-    const stateLabel = st === 'APPROACHING' ? 'BUILDING' : st;
+    const stateLabel = st;
     const hasSetup = w.setup_type && w.setup_type !== 'NONE';
     const setup = hasSetup ? (SETUP_LABEL[w.setup_type] || 'EMA+VWAP/RSI') : '';
     const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
