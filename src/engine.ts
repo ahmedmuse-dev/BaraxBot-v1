@@ -203,7 +203,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 12;
+export const SETTINGS_VER = 13;
 
 export interface Settings {
   settings_ver: number;
@@ -302,18 +302,18 @@ export const DEFAULTS: Settings = {
   rsi_short_max: 48,
   rsi_oversold: 25,
   volume_sma_period: 20,
-  volume_mult_min: 1.3,
+  volume_mult_min: 1.5,
   whipsaw_lookback: 10,
-  max_whipsaw_crosses: 3,
-  min_body_ratio: 0.45,
-  min_close_loc: 0.6,
+  max_whipsaw_crosses: 2,
+  min_body_ratio: 0.5,
+  min_close_loc: 0.68,
 
-  min_score: 75,
-  min_rr: 2.0,
+  min_score: 78,
+  min_rr: 1.6,
   sl_atr_mult: 0.35,
-  max_sl_pct: 2.0,
-  min_atr_pct_15m: 0.15,
-  max_atr_pct_15m: 3.5,
+  max_sl_pct: 1.0,
+  min_atr_pct_15m: 0.25,
+  max_atr_pct_15m: 2.5,
   max_funding_rate_pct: 0.05,
   pullback_lookback: 6,
   pullback_tol_atr: 0.25,
@@ -395,6 +395,20 @@ export function getSettings(): Settings {
           min_close_loc: DEFAULTS.min_close_loc,
           min_score: DEFAULTS.min_score,
           sl_atr_mult: DEFAULTS.sl_atr_mult,
+        });
+      }
+      if (oldVer < 13) {
+        Object.assign(s, {
+          volume_mult_min: DEFAULTS.volume_mult_min,
+          max_whipsaw_crosses: DEFAULTS.max_whipsaw_crosses,
+          min_body_ratio: DEFAULTS.min_body_ratio,
+          min_close_loc: DEFAULTS.min_close_loc,
+          min_score: DEFAULTS.min_score,
+          min_rr: DEFAULTS.min_rr,
+          max_sl_pct: DEFAULTS.max_sl_pct,
+          max_active_signals: DEFAULTS.max_active_signals,
+          min_atr_pct_15m: DEFAULTS.min_atr_pct_15m,
+          max_atr_pct_15m: DEFAULTS.max_atr_pct_15m,
         });
       }
       s.settings_ver = SETTINGS_VER;

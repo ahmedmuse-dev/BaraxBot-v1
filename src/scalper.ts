@@ -522,7 +522,7 @@ export function evaluateScalpSignal(
 
   // 4. Directional alignment: EMA(fast vs slow) + VWAP bias
   const emaBull = state.emaFast > state.emaSlow && state.emaFast >= state.prevEmaFast;
-  const emaBear = state.emaFast < state.emaSlow && state.emaFast <= state.prevEmaSlow;
+  const emaBear = state.emaFast < state.emaSlow && state.emaFast <= state.prevEmaFast;
   const vwapBull = last.close > state.vwap;
   const vwapBear = last.close < state.vwap;
 
@@ -609,8 +609,12 @@ export function evaluateScalpSignal(
   const emaSepAtr = Math.abs(state.emaFast - state.emaSlow) / state.atr;
   const emaMomentumQ = clamp01(emaSepAtr / 0.8);
   const vwapDistAtr = Math.abs(entry - state.vwap) / state.atr;
-  // Sweet spot: 0.1..1.5 ATR from VWAP (aligned without overextension)
-  const vwapQ = vwapDistAtr <= 1.5 ? clamp01(0.5 + vwapDistAtr / 3) : clamp01(1 - (vwapDistAtr - 1.5) / 2);
+  // Prefer entries reasonably close to VWAP. A large distance often means
+  // the move is already extended and the remaining TP room is poor.
+  const vwapQ =
+    vwapDistAtr <= 0.8
+      ? clamp01(0.65 + vwapDistAtr * 0.35)
+      : clamp01(0.93 - (vwapDistAtr - 0.8) * 0.7);
   const rsiMid = long ? (cfg.rsiLongMin + cfg.rsiLongMax) / 2 : (cfg.rsiShortMin + cfg.rsiShortMax) / 2;
   const rsiHalfSpan = Math.max(1, long ? (cfg.rsiLongMax - cfg.rsiLongMin) / 2 : (cfg.rsiShortMax - cfg.rsiShortMin) / 2);
   const rsiQ = clamp01(1 - Math.abs(state.rsi - rsiMid) / (rsiHalfSpan * 1.5));
