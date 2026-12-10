@@ -2017,13 +2017,7 @@ export function addSignal(sig: SignalRecord): void {
   }
   saveJson(F_SIGNALS, STATE.signals);
   void syncMarketStreams(); // start the 1m stream for SL/TP checks right away
-  const parts = [
-    `🚨 <b>${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}</b> · ${escHtml(sig.interval || "5m")}`,
-    `Entry <code>${fmtPx(sig.entry)}</code> · SL <code>${fmtPx(sig.sl)}</code> · TP <code>${fmtPx(sig.tp)}</code> (${sig.rr}R)`,
-    `Score <b>${sig.score}</b> · Filter <code>${escHtml(sig.filter_status || "PASS")}</code>`,
-  ];
-  if (sig.reason) parts.push(escHtml(sig.reason));
-  _notify(parts.join("\n"));
+  _notify(`🚨 New signal \n      ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
   if (sig.auto_trade) {
     void _executeTrade(sig);
   }
@@ -2449,7 +2443,7 @@ export async function evaluateCoin(
   coin.setup_bias = ev.direction;
   coin.trend_15m = ev.direction;
   coin.setup_type = "EMA_VWAP_RSI";
-  coin.entry_level = ev.entry > 0 ? round8(ev.entry) : null;
+  coin.entry_level = ev.ok && ev.entry > 0 ? round8(ev.entry) : null;
   coin.sl_est = ev.sl;
   coin.tp_est = ev.tp;
   coin.proximity_pct = ev.vwap > 0 && ev.entry > 0 ? Math.round((Math.abs(ev.entry - ev.vwap) / ev.entry) * 100000) / 1000 : null;
