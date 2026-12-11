@@ -1,21 +1,4 @@
 import crypto from "node:crypto";
-export {
-  calcEmaSeries,
-  calcAtr,
-  calcVolumeSma,
-  detectLiquidityClusters,
-  detectLiquiditySweep,
-  assessVolatilityRegime,
-  evaluateEma2050Setup,
-  detectReversalRisk,
-} from "./strategy_v2.js";
-export type {
-  LiquidityCluster,
-  LiquiditySweepResult,
-  VolatilityRegimeResult,
-  Ema2050SetupResult,
-  ReversalGuardResult,
-} from "./strategy_v2.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,7 +9,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "version 5 (EMA 20/50 + Liquidity)";
+export const BUILD = "version 4";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -181,7 +164,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 12;
+export const SETTINGS_VER = 11;
 
 export interface Settings {
   settings_ver: number;
@@ -202,7 +185,7 @@ export interface Settings {
   scan_interval_s: number;
   cooldown_minutes: number;
 
-  // EMA 20/50 Crossover + Liquidity Sweep + Verified Volatility Regime (v2)
+  // EMA 9/15/200 strategy: 15M trend -> 5M pullback + rejection + break of structure
   min_score: number;
   min_rr: number;
   sl_atr_mult: number;
@@ -248,8 +231,8 @@ export const DEFAULTS: Settings = {
   scan_interval_s: 30,
   cooldown_minutes: 20,
 
-  min_score: 82,
-  min_rr: 3.0,
+  min_score: 80,
+  min_rr: 2.0,
   sl_atr_mult: 0.2,
   max_sl_pct: 2.0,
   min_atr_pct_15m: 0.20,
