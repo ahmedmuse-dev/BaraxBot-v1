@@ -10,10 +10,10 @@ function main(): void {
   void APP.scanLoop();
   void APP.closeMonitorLoop();
   void APP.reconcileOrdersLoop();
+  void news.newsAlertLoop();
 
   if (APP.TELEGRAM_BOT_TOKEN) {
     void telegram.pollLoop();
-    void news.newsAlertLoop();
   } else {
     APP.log.warning("TELEGRAM_BOT_TOKEN not set — notifications disabled");
   }
