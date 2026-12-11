@@ -73,10 +73,10 @@ export function formatNewsAlert(
   titles: string[],
   eventMs: number
 ): string {
-  const timeUtc = new Date(eventMs).toISOString().slice(11, 16) + " UTC";
+  const timeSom = new Date(eventMs + 3 * 3_600_000).toISOString().slice(11, 16) + " Somalia";
   const when = minsLeft <= 1 ? "NOW" : `in ${minsLeft}m`;
   const lines = titles.map((t) => `• ${APP.escHtml(t)}`);
-  return `🔴 <b>${APP.escHtml(currency)} High-Impact News (${when} · ${timeUtc})</b>\n${lines.join("\n")}`;
+  return `🔴 <b>${APP.escHtml(currency)} High-Impact News (${when} · ${timeSom})</b>\n${lines.join("\n")}`;
 }
 
 /**
