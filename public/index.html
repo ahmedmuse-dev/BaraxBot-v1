@@ -337,7 +337,7 @@
 
 <header>
   <div class="logo"><svg class="i"><use href="#i-zap"/></svg></div>
-  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures · EMA 20/50 + Liq/200 scanner</div></div>
+  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures · EMA 9/15/200 scanner</div></div>
 </header>
 <div class="chips" id="chips"></div>
 <main id="main"><div class="skel"></div><div class="skel"></div></main>
@@ -556,7 +556,7 @@ function updateCountdown() {
   const s = STATE.status;
   if (!s) return;
   const cd = scanCountdownText(s);
-  $('#subtitle').textContent = cd || 'Binance Futures · EMA 20/50 + Liq/200 scanner';
+  $('#subtitle').textContent = cd || 'Binance Futures · EMA 9/15/200 scanner';
 }
 
 function renderHeader() {
@@ -764,7 +764,7 @@ function updateWatchlist() {
     const radar = hasEntry
       ? `<div class="radar"><div class="rl"><span class="lft">Entry <b>${price(entry)}</b><em class="${near?'near':''}">· ${away.toFixed(2)}% away</em></span>${statePill}</div>
            <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
-      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : (w.invalid_reason ? esc(w.invalid_reason) : 'Waiting for pullback to EMA 20/50 + Liq')}</span>${statePill}</div>`;
+      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : (w.invalid_reason ? esc(w.invalid_reason) : 'Waiting for pullback to EMA 9/15')}</span>${statePill}</div>`;
     const info = hasSetup
       ? `<span class="setup">${esc(setup)}</span> · <span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>`
       : `<span class="setup">${esc(w.category||'Altcoin')}</span> · Vol $${money(w.volume_usdt)}`;
@@ -793,12 +793,12 @@ const GROUPS = [
     ['int','Opportunity expiry (min)','opportunity_ttl_min'],
     ['sub','Liquidity filters'],
     ['float','Min 24h volume','min_volume_usdt'],['float','Max spread %','max_spread_pct']]],
-  ['target','violet','Strategy · EMA 20/50 + Liq/200','', [
+  ['target','violet','Strategy · EMA 9/15/200','', [
     ['sub','Signal quality'],
     ['float','Min score','min_score'],['float','Min risk/reward','min_rr'],
     ['int','Max active signals','max_active_signals'],['int','Cooldown (min)','cooldown_minutes'],
     ['sub','5M pullback & entry'],
-    ['int','Pullback window','pullback_lookback'],['float','EMA 20/50 + Liq zone (× ATR)','pullback_tol_atr'],
+    ['int','Pullback window','pullback_lookback'],['float','EMA 9/15 zone (× ATR)','pullback_tol_atr'],
     ['float','Min volume × SMA20','volume_mult_min'],
     ['sub','Market filters'],
     ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
