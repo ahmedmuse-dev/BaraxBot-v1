@@ -89,7 +89,7 @@ function _handleStart(chatId: string, name: string): void {
     void send(
       chatId,
       `👋 Welcome back, ${safeName}!\n\n` +
-        `BaraxBot scans Binance for EMA + VWAP / RSI momentum scalping setups ` +
+        `BaraxBot scans Binance USDⓈ-M Futures for clean scalping setups ` +
         `and sends you a message the moment one opens or closes.\n\n` +
         `Tap Open Bot below to open your dashboard.`
     );

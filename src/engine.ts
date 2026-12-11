@@ -1,42 +1,24 @@
 import crypto from "node:crypto";
+export {
+  calcEmaSeries,
+  calcAtr,
+  calcVolumeSma,
+  detectLiquidityClusters,
+  detectLiquiditySweep,
+  assessVolatilityRegime,
+  evaluateEma2050Setup,
+  detectReversalRisk,
+} from "./strategy_v2.js";
+export type {
+  LiquidityCluster,
+  LiquiditySweepResult,
+  VolatilityRegimeResult,
+  Ema2050SetupResult,
+  ReversalGuardResult,
+} from "./strategy_v2.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
-import {
-  DEFAULT_SCALP_CONFIG,
-  initScalpState,
-  stepScalpState,
-  evaluateScalpSignal,
-  sessionVwapSeries,
-  rsiSeries,
-  computeRollingAvgVolume,
-  computeAtr,
-  utcDayKey,
-  type ScalpConfig,
-  type SymbolScalpState,
-  type ScalpEvaluation,
-  type ScalpFilterStatus,
-  type ScalpDir,
-  type ScalpBias,
-} from "./scalper.js";
-
-export {
-  DEFAULT_SCALP_CONFIG,
-  initScalpState,
-  stepScalpState,
-  evaluateScalpSignal,
-  sessionVwapSeries,
-  rsiSeries,
-  computeRollingAvgVolume,
-  computeAtr,
-  utcDayKey,
-  type ScalpConfig,
-  type SymbolScalpState,
-  type ScalpEvaluation,
-  type ScalpFilterStatus,
-  type ScalpDir,
-  type ScalpBias,
-};
 
 export const EVENTS = new EventEmitter();
 EVENTS.setMaxListeners(100);
@@ -44,10 +26,7 @@ export function emitUpdate(reason: string): void {
   EVENTS.emit("update", { reason, ts: Date.now() });
 }
 
-export const BUILD = "version 6 (EMA+VWAP/RSI entry quality)";
-export const BINANCE_MARKET_TYPE: "futures" | "spot" =
-  (process.env.BINANCE_MARKET_TYPE || "futures").trim().toLowerCase() === "spot" ? "spot" : "futures";
-export const BINANCE_SCALP_INTERVAL = (process.env.BINANCE_SCALP_INTERVAL || "5m").trim() || "5m";
+export const BUILD = "version 5 (EMA 20/50 + Liquidity)";
 
 export const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 export const TELEGRAM_ADMIN_ID = (process.env.TELEGRAM_ADMIN_ID || "").trim();
@@ -136,14 +115,13 @@ export interface ScanFunnelStats {
   signals_opened: number;
   rejected: {
     cooldown_or_open: number;
-    spread: number;
-    whipsaw: number;
-    alignment: number;
-    rsi: number;
-    volume: number;
-    candle: number;
+    trend_15m: number;
     volatility: number;
     funding: number;
+    structure: number;
+    pullback: number;
+    confirm_5m: number;
+    volume: number;
     rr_or_sl: number;
     low_score: number;
     duplicate: number;
@@ -154,8 +132,8 @@ export interface ScanFunnelStats {
 
 export function newRejected(): ScanFunnelStats["rejected"] {
   return {
-    cooldown_or_open: 0, spread: 0, whipsaw: 0, alignment: 0, rsi: 0, volume: 0,
-    candle: 0, volatility: 0, funding: 0, rr_or_sl: 0, low_score: 0, duplicate: 0, data: 0, error: 0,
+    cooldown_or_open: 0, trend_15m: 0, volatility: 0, funding: 0, structure: 0,
+    pullback: 0, confirm_5m: 0, volume: 0, rr_or_sl: 0, low_score: 0, duplicate: 0, data: 0, error: 0,
   };
 }
 
@@ -203,14 +181,10 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 13;
+export const SETTINGS_VER = 12;
 
 export interface Settings {
   settings_ver: number;
-
-  // Market & stream
-  market_type: "futures" | "spot";
-  scalp_interval: string;
 
   // Scanner (top 100 active coins -> best 30 shortlist)
   discovery_interval_hours: number;
@@ -228,23 +202,7 @@ export interface Settings {
   scan_interval_s: number;
   cooldown_minutes: number;
 
-  // EMA + VWAP / RSI Momentum Scalper
-  ema_fast: number;
-  ema_slow: number;
-  rsi_period: number;
-  rsi_long_min: number;
-  rsi_long_max: number;
-  rsi_overbought: number;
-  rsi_short_min: number;
-  rsi_short_max: number;
-  rsi_oversold: number;
-  volume_sma_period: number;
-  volume_mult_min: number;
-  whipsaw_lookback: number;
-  max_whipsaw_crosses: number;
-  min_body_ratio: number;
-  min_close_loc: number;
-
+  // EMA 20/50 Crossover + Liquidity Sweep + Verified Volatility Regime (v2)
   min_score: number;
   min_rr: number;
   sl_atr_mult: number;
@@ -252,6 +210,7 @@ export interface Settings {
   min_atr_pct_15m: number;
   max_atr_pct_15m: number;
   max_funding_rate_pct: number;
+  volume_mult_min: number;
   pullback_lookback: number;
   pullback_tol_atr: number;
 
@@ -274,9 +233,6 @@ export interface Settings {
 export const DEFAULTS: Settings = {
   settings_ver: SETTINGS_VER,
 
-  market_type: BINANCE_MARKET_TYPE,
-  scalp_interval: BINANCE_SCALP_INTERVAL,
-
   discovery_interval_hours: 0.5,
   discovery_pool_size: 100,
   priority_watchlist_size: 30,
@@ -292,29 +248,14 @@ export const DEFAULTS: Settings = {
   scan_interval_s: 30,
   cooldown_minutes: 20,
 
-  ema_fast: 9,
-  ema_slow: 21,
-  rsi_period: 14,
-  rsi_long_min: 52,
-  rsi_long_max: 72,
-  rsi_overbought: 75,
-  rsi_short_min: 28,
-  rsi_short_max: 48,
-  rsi_oversold: 25,
-  volume_sma_period: 20,
-  volume_mult_min: 1.5,
-  whipsaw_lookback: 10,
-  max_whipsaw_crosses: 2,
-  min_body_ratio: 0.5,
-  min_close_loc: 0.68,
-
-  min_score: 78,
-  min_rr: 1.6,
-  sl_atr_mult: 0.35,
-  max_sl_pct: 1.0,
-  min_atr_pct_15m: 0.25,
-  max_atr_pct_15m: 2.5,
+  min_score: 82,
+  min_rr: 3.0,
+  sl_atr_mult: 0.2,
+  max_sl_pct: 2.0,
+  min_atr_pct_15m: 0.20,
+  max_atr_pct_15m: 3.0,
   max_funding_rate_pct: 0.05,
+  volume_mult_min: 1.0,
   pullback_lookback: 6,
   pullback_tol_atr: 0.25,
 
@@ -332,39 +273,6 @@ export const DEFAULTS: Settings = {
   require_approval: true,
 };
 
-export function scalpConfigFromSettings(S: Settings): ScalpConfig {
-  return {
-    interval: String(S.scalp_interval || BINANCE_SCALP_INTERVAL),
-    emaFast: Math.max(2, Math.trunc(Number(S.ema_fast) || 9)),
-    emaSlow: Math.max(5, Math.trunc(Number(S.ema_slow) || 21)),
-    rsiPeriod: Math.max(2, Math.trunc(Number(S.rsi_period) || 14)),
-    rsiLongMin: Number(S.rsi_long_min ?? 52),
-    rsiLongMax: Number(S.rsi_long_max ?? 72),
-    rsiOverbought: Number(S.rsi_overbought ?? 75),
-    rsiShortMin: Number(S.rsi_short_min ?? 28),
-    rsiShortMax: Number(S.rsi_short_max ?? 48),
-    rsiOversold: Number(S.rsi_oversold ?? 25),
-    volumeSmaPeriod: Math.max(5, Math.trunc(Number(S.volume_sma_period) || 20)),
-    volumeMultMin: Number(S.volume_mult_min ?? 1.3),
-    atrPeriod: 14,
-    minBodyRatio: Number(S.min_body_ratio ?? 0.45),
-    minCloseLoc: Number(S.min_close_loc ?? 0.6),
-    whipsawLookback: Math.max(3, Math.trunc(Number(S.whipsaw_lookback) || 10)),
-    maxWhipsawCrosses: Math.max(0, Math.trunc(Number(S.max_whipsaw_crosses) ?? 3)),
-    maxSpreadPct: Number(S.max_spread_pct ?? 0.08),
-    cooldownMinutes: Number(S.cooldown_minutes ?? 20),
-    slAtrMult: Number(S.sl_atr_mult ?? 0.35),
-    minRiskAtr: 0.6,
-    minRiskPct: 0.2,
-    maxSlPct: Number(S.max_sl_pct ?? 2.0),
-    minRr: Number(S.min_rr ?? 2.0),
-    minScore: Number(S.min_score ?? 78),
-    maxVwapDistanceAtr: 2.2,
-    structureLookback: 24,
-    tpObstacleBufferAtr: 0.1,
-  };
-}
-
 let cachedSettings: Settings | null = null;
 
 export function getSettings(): Settings {
@@ -372,6 +280,7 @@ export function getSettings(): Settings {
   const s: Settings = { ...DEFAULTS };
   const raw = loadJson<Record<string, unknown> | null>(F_SETTINGS, null);
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    // Only keys that still exist in DEFAULTS survive: settings of removed strategies are dropped.
     for (const k of Object.keys(DEFAULTS)) {
       if (k in raw) {
         s[k] = raw[k];
@@ -379,39 +288,44 @@ export function getSettings(): Settings {
     }
     const oldVer = Number(raw.settings_ver || 0);
     if (oldVer < SETTINGS_VER) {
-      if (oldVer < 12) {
+      if (oldVer < 7) {
+        // Single-strategy migration: move legacy strategy values to EMA Pullback defaults.
         Object.assign(s, {
-          ema_fast: DEFAULTS.ema_fast,
-          ema_slow: DEFAULTS.ema_slow,
-          rsi_period: DEFAULTS.rsi_period,
-          rsi_long_min: DEFAULTS.rsi_long_min,
-          rsi_long_max: DEFAULTS.rsi_long_max,
-          rsi_overbought: DEFAULTS.rsi_overbought,
-          rsi_short_min: DEFAULTS.rsi_short_min,
-          rsi_short_max: DEFAULTS.rsi_short_max,
-          rsi_oversold: DEFAULTS.rsi_oversold,
-          volume_sma_period: DEFAULTS.volume_sma_period,
-          volume_mult_min: DEFAULTS.volume_mult_min,
-          whipsaw_lookback: DEFAULTS.whipsaw_lookback,
-          max_whipsaw_crosses: DEFAULTS.max_whipsaw_crosses,
-          min_body_ratio: DEFAULTS.min_body_ratio,
-          min_close_loc: DEFAULTS.min_close_loc,
-          min_score: DEFAULTS.min_score,
-          sl_atr_mult: DEFAULTS.sl_atr_mult,
-        });
-      }
-      if (oldVer < 13) {
-        Object.assign(s, {
-          volume_mult_min: DEFAULTS.volume_mult_min,
-          max_whipsaw_crosses: DEFAULTS.max_whipsaw_crosses,
-          min_body_ratio: DEFAULTS.min_body_ratio,
-          min_close_loc: DEFAULTS.min_close_loc,
+          discovery_pool_size: DEFAULTS.discovery_pool_size,
+          priority_watchlist_size: DEFAULTS.priority_watchlist_size,
+          max_active_signals: DEFAULTS.max_active_signals,
           min_score: DEFAULTS.min_score,
           min_rr: DEFAULTS.min_rr,
+          sl_atr_mult: DEFAULTS.sl_atr_mult,
           max_sl_pct: DEFAULTS.max_sl_pct,
-          max_active_signals: DEFAULTS.max_active_signals,
           min_atr_pct_15m: DEFAULTS.min_atr_pct_15m,
           max_atr_pct_15m: DEFAULTS.max_atr_pct_15m,
+          volume_mult_min: DEFAULTS.volume_mult_min,
+        });
+      } else if (oldVer < 8) {
+        // Refine only values that still equal the old defaults; preserve admin customizations.
+        if (Number(raw.max_sl_pct) === 3.0) s.max_sl_pct = DEFAULTS.max_sl_pct;
+        if (Number(raw.min_score) === 75) s.min_score = DEFAULTS.min_score;
+        if (Number(raw.max_active_signals) === 4) s.max_active_signals = DEFAULTS.max_active_signals;
+        if (Number(raw.min_atr_pct_15m) === 0.15) s.min_atr_pct_15m = DEFAULTS.min_atr_pct_15m;
+        if (Number(raw.pullback_tol_atr) === 0.35) s.pullback_tol_atr = DEFAULTS.pullback_tol_atr;
+        if (Number(raw.discovery_interval_hours) === 4) s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+        // The previous default sized by fixed margin, which made wider stops risk more USDT.
+        if (raw.sizing_by_margin === true) s.sizing_by_margin = false;
+      }
+      // Refresh the market universe twice as often, but preserve a non-default admin interval.
+      // This migration runs for every older settings version, including versions that also
+      // require the broader legacy migration above.
+      if (oldVer < 9 && Number(raw.discovery_interval_hours) === 1) {
+        s.discovery_interval_hours = DEFAULTS.discovery_interval_hours;
+      }
+      // EMA 9/15/200: pullback window, zone, SL buffer and volume now use the 5M timeframe.
+      if (oldVer < 11) {
+        Object.assign(s, {
+          pullback_lookback: DEFAULTS.pullback_lookback,
+          pullback_tol_atr: DEFAULTS.pullback_tol_atr,
+          sl_atr_mult: DEFAULTS.sl_atr_mult,
+          volume_mult_min: DEFAULTS.volume_mult_min,
         });
       }
       s.settings_ver = SETTINGS_VER;
@@ -433,21 +347,6 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   max_active_signals: ["int", 1, 10],
   scan_interval_s: ["int", 10, 600],
   cooldown_minutes: ["int", 0, 240],
-  ema_fast: ["int", 2, 50],
-  ema_slow: ["int", 5, 200],
-  rsi_period: ["int", 5, 50],
-  rsi_long_min: ["float", 40, 70],
-  rsi_long_max: ["float", 55, 85],
-  rsi_overbought: ["float", 65, 95],
-  rsi_short_min: ["float", 15, 45],
-  rsi_short_max: ["float", 30, 60],
-  rsi_oversold: ["float", 5, 35],
-  volume_sma_period: ["int", 5, 100],
-  volume_mult_min: ["float", 0.5, 10],
-  whipsaw_lookback: ["int", 3, 30],
-  max_whipsaw_crosses: ["int", 0, 20],
-  min_body_ratio: ["float", 0.1, 0.95],
-  min_close_loc: ["float", 0.3, 0.95],
   min_score: ["float", 0, 100],
   min_rr: ["float", 1, 10],
   sl_atr_mult: ["float", 0.05, 3],
@@ -455,6 +354,7 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   min_atr_pct_15m: ["float", 0, 5],
   max_atr_pct_15m: ["float", 0.1, 20],
   max_funding_rate_pct: ["float", 0.01, 1.0],
+  volume_mult_min: ["float", 0, 10],
   pullback_lookback: ["int", 2, 12],
   pullback_tol_atr: ["float", 0.05, 2],
   leverage: ["int", 1, 50],
@@ -477,8 +377,6 @@ const _BOOL_KEYS = new Set([
   "trigger_on_last_price",
 ]);
 
-const _VALID_INTERVALS = new Set(["1m", "3m", "5m", "15m"]);
-
 export function setSettings(patch: unknown): [Settings, string[]] {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
     return [getSettings(), ["invalid payload"]];
@@ -487,24 +385,6 @@ export function setSettings(patch: unknown): [Settings, string[]] {
   const s = getSettings();
   for (const [k, rawVal] of Object.entries(patch as Record<string, unknown>)) {
     if (!(k in DEFAULTS)) continue;
-    if (k === "market_type") {
-      const mt = String(rawVal || "").toLowerCase();
-      if (mt !== "futures" && mt !== "spot") {
-        errors.push("market_type: must be 'futures' or 'spot'");
-        continue;
-      }
-      s.market_type = mt;
-      continue;
-    }
-    if (k === "scalp_interval") {
-      const iv = String(rawVal || "").trim();
-      if (!_VALID_INTERVALS.has(iv)) {
-        errors.push("scalp_interval: must be 1m, 3m, 5m, or 15m");
-        continue;
-      }
-      s.scalp_interval = iv;
-      continue;
-    }
     const rule = _VALIDATORS[k];
     if (rule) {
       const [typ, lo, hi] = rule;
@@ -524,15 +404,6 @@ export function setSettings(patch: unknown): [Settings, string[]] {
     } else {
       s[k] = rawVal;
     }
-  }
-  if (Number(s.ema_fast) >= Number(s.ema_slow)) {
-    errors.push("ema_fast must be below ema_slow");
-  }
-  if (Number(s.rsi_long_min) >= Number(s.rsi_long_max)) {
-    errors.push("rsi_long_min must be below rsi_long_max");
-  }
-  if (Number(s.rsi_short_min) >= Number(s.rsi_short_max)) {
-    errors.push("rsi_short_min must be below rsi_short_max");
   }
   if (Number(s.priority_watchlist_size) > Number(s.discovery_pool_size)) {
     errors.push("priority_watchlist_size must not exceed discovery_pool_size");
@@ -578,32 +449,17 @@ const WEIGHT_SOFT_LIMIT = 2000; // Binance futures IP limit is 2400 request weig
 export class BinanceFuturesClient {
   static MAINNET = "https://fapi.binance.com";
   static TESTNET = "https://testnet.binancefuture.com";
-  static SPOT_MAINNET = "https://api.binance.com";
-  static SPOT_TESTNET = "https://testnet.binance.vision";
 
   testnet: boolean;
-  marketType: "futures" | "spot";
   base: string;
   apiKey: string;
   apiSecret: string;
   private _timeOff = 0;
   private _timeSynced = false;
 
-  constructor(
-    testnet = true,
-    creds?: { key: string; secret: string },
-    marketType: "futures" | "spot" = "futures"
-  ) {
+  constructor(testnet = true, creds?: { key: string; secret: string }) {
     this.testnet = testnet;
-    this.marketType = marketType;
-    this.base =
-      marketType === "spot"
-        ? testnet
-          ? BinanceFuturesClient.SPOT_TESTNET
-          : BinanceFuturesClient.SPOT_MAINNET
-        : testnet
-          ? BinanceFuturesClient.TESTNET
-          : BinanceFuturesClient.MAINNET;
+    this.base = testnet ? BinanceFuturesClient.TESTNET : BinanceFuturesClient.MAINNET;
     if (creds) {
       this.apiKey = creds.key;
       this.apiSecret = creds.secret;
@@ -808,33 +664,22 @@ export class BinanceFuturesClient {
   }
 
   exchangeInfo() {
-    const p = this.marketType === "spot" ? "/api/v3/exchangeInfo" : "/fapi/v1/exchangeInfo";
-    return this.request<any>("GET", p);
+    return this.request<any>("GET", "/fapi/v1/exchangeInfo");
   }
 
   klines(symbol: string, interval: string, limit = 150) {
-    const p = this.marketType === "spot" ? "/api/v3/klines" : "/fapi/v1/klines";
-    return this.request<any[]>("GET", p, { symbol, interval, limit });
+    return this.request<any[]>("GET", "/fapi/v1/klines", { symbol, interval, limit });
   }
 
   ticker24hr(symbol?: string) {
-    const p = this.marketType === "spot" ? "/api/v3/ticker/24hr" : "/fapi/v1/ticker/24hr";
-    return this.request<any>("GET", p, symbol ? { symbol } : {});
+    return this.request<any>("GET", "/fapi/v1/ticker/24hr", symbol ? { symbol } : {});
   }
 
   bookTickers() {
-    const p = this.marketType === "spot" ? "/api/v3/ticker/bookTicker" : "/fapi/v1/ticker/bookTicker";
-    return this.request<any[]>("GET", p);
+    return this.request<any[]>("GET", "/fapi/v1/ticker/bookTicker");
   }
 
-  async markPrice(symbol?: string) {
-    if (this.marketType === "spot") {
-      const res = await this.request<any>("GET", "/api/v3/ticker/price", symbol ? { symbol } : {});
-      if (Array.isArray(res)) {
-        return res.map((r: any) => ({ symbol: r.symbol, markPrice: r.price, lastFundingRate: "0" }));
-      }
-      return { symbol: res?.symbol || symbol, markPrice: res?.price || "0", lastFundingRate: "0" };
-    }
+  markPrice(symbol?: string) {
     return this.request<any>("GET", "/fapi/v1/premiumIndex", symbol ? { symbol } : {});
   }
 
@@ -903,12 +748,7 @@ export function getClient(): BinanceFuturesClient {
   return new BinanceFuturesClient(Boolean(s.testnet ?? true));
 }
 
-export const MARKET_FUTURES = new BinanceFuturesClient(false, undefined, "futures");
-export const MARKET_SPOT = new BinanceFuturesClient(false, undefined, "spot");
-export function getMarketClient(): BinanceFuturesClient {
-  return getSettings().market_type === "spot" ? MARKET_SPOT : MARKET_FUTURES;
-}
-export const MARKET = MARKET_FUTURES;
+export const MARKET = new BinanceFuturesClient(false);
 
 // ---------------------------------------------------------------------------
 // Coin Classification & Market Data
@@ -959,7 +799,7 @@ export interface Candle {
 const _UNIVERSE_CACHE = { ts: 0, symbols: new Set<string>() };
 const _KLINE_CACHE = new Map<string, { ts: number; candles: Candle[]; ws?: boolean }>();
 const _KLINE_TTL: Record<string, number> = { "1m": 15, "5m": 45, "15m": 120, "1h": 300, "4h": 600, "1d": 1800 };
-export const _INTERVAL_MS: Record<string, number> = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
+export const _INTERVAL_MS: Record<string, number> = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000 };
 
 export async function universeSymbols(force = false): Promise<Set<string>> {
   const nowSec = Date.now() / 1000;
@@ -967,15 +807,13 @@ export async function universeSymbols(force = false): Promise<Set<string>> {
     return _UNIVERSE_CACHE.symbols;
   }
   try {
-    const mkt = getMarketClient();
-    const info = await mkt.exchangeInfo();
+    const info = await MARKET.exchangeInfo();
     const out = new Set<string>();
     for (const s of info.symbols || []) {
       const sym = String(s.symbol || "");
-      const isSpotOk = mkt.marketType === "spot" ? s.isSpotTradingAllowed !== false : s.contractType === "PERPETUAL";
       if (
         s.status === "TRADING" &&
-        isSpotOk &&
+        s.contractType === "PERPETUAL" &&
         s.quoteAsset === "USDT" &&
         !_STABLE_BASES.has(s.baseAsset) &&
         !_LEVERAGED_SUFFIXES.some((sfx) => sym.endsWith(sfx))
@@ -1018,7 +856,7 @@ export async function fetchKlines(symbol: string, interval: string, limit = 150)
     const closedSinceFetch = Boolean(lastC) && cached.ts * 1000 < closeAt && Date.now() >= closeAt;
     if (!closedSinceFetch) return cached.candles.slice(-limit);
   }
-  const raw = await getMarketClient().klines(symbol, interval, Math.max(limit, 120));
+  const raw = await MARKET.klines(symbol, interval, Math.max(limit, 120));
   const candles: Candle[] = raw.map((row: any[]) => ({
     time: Number(row[0]),
     open: Number(row[1]),
@@ -1061,16 +899,9 @@ interface WsLike {
   onerror: ((ev: unknown) => void) | null;
 }
 
-function getWsBaseUrl(): string {
-  if (process.env.BINANCE_WS_URL) return process.env.BINANCE_WS_URL;
-  return getSettings().market_type === "spot"
-    ? "wss://stream.binance.com:9443/stream"
-    : "wss://fstream.binance.com/stream";
-}
+const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/stream";
 const WS_FRESH_MS = 5_000;
 const WS_KLINE_KEEP = 500;
-
-export const SCALP_STATES = new Map<string, SymbolScalpState>();
 
 export const WS = {
   sock: null as WsLike | null,
@@ -1079,11 +910,9 @@ export const WS = {
   lastMsg: 0,
   tickerTs: 0,
   markTs: 0,
-  bookTs: 0,
   reconnects: 0,
   tickers: new Map<string, any>(),
   marks: new Map<string, { markPrice: number; fundingRate: number }>(),
-  bookTickers: new Map<string, { bid: number; ask: number; spreadPct: number; ts: number }>(),
   m1: new Map<string, Map<number, { high: number; low: number }>>(),
   subs: new Set<string>(),
   nextId: 1,
@@ -1103,35 +932,6 @@ export function wsMark(symbol: string): number | null {
   return m && m > 0 ? m : null;
 }
 
-/** Live best bid/ask and spread % from @bookTicker stream, or null when stale. */
-export function wsBookTicker(symbol: string): { bid: number; ask: number; spreadPct: number; ts: number } | null {
-  const b = WS.bookTickers.get(symbol);
-  if (!b || Date.now() - b.ts > 15_000) return null;
-  return b;
-}
-
-export function wsSpreadPct(symbol: string): number | null {
-  return wsBookTicker(symbol)?.spreadPct ?? null;
-}
-
-function _wsOnBookTicker(data: any): void {
-  const sym = String(data.s || "");
-  if (!sym) return;
-  const bid = Number(data.b);
-  const ask = Number(data.a);
-  if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) return;
-  const spreadPct = ((ask - bid) / ((ask + bid) / 2)) * 100;
-  const ts = Date.now();
-  WS.bookTickers.set(sym, { bid, ask, spreadPct, ts });
-  WS.bookTs = ts;
-  const st = SCALP_STATES.get(sym);
-  if (st) {
-    st.lastBid = bid;
-    st.lastAsk = ask;
-    st.lastSpreadPct = spreadPct;
-  }
-}
-
 function _wsOnKline(k: any): void {
   const sym = String(k.s || "");
   const iv = String(k.i || "");
@@ -1149,32 +949,22 @@ function _wsOnKline(k: any): void {
     if (!m) WS.m1.set(sym, (m = new Map()));
     m.set(t, { high: c.high, low: c.low });
     if (m.size > 180) for (const key of [...m.keys()].sort((a, b) => a - b).slice(0, m.size - 180)) m.delete(key);
-    if (getSettings().scalp_interval !== "1m") return;
+    return;
   }
-  if (!k.x) return; // only closed candles advance indicator state
+  if (!k.x) return; // only closed candles go into the scan cache
   const key = `${sym}:${iv}`;
   const entry = _KLINE_CACHE.get(key);
-  if (entry && entry.candles.length) {
-    const ivMs = _INTERVAL_MS[iv] ?? 300_000;
-    const candles = entry.candles.filter((x) => x.time < t);
-    const last = candles[candles.length - 1];
-    if (!last || last.time !== t - ivMs) {
-      _KLINE_CACHE.delete(key);
-    } else {
-      candles.push(c);
-      if (candles.length > WS_KLINE_KEEP) candles.splice(0, candles.length - WS_KLINE_KEEP);
-      _KLINE_CACHE.set(key, { ts: Date.now() / 1000, candles, ws: true });
-    }
+  if (!entry || !entry.candles.length) return; // seeded by REST on first use
+  const ivMs = _INTERVAL_MS[iv] ?? 300_000;
+  const candles = entry.candles.filter((x) => x.time < t); // drop the forming candle from the REST seed
+  const last = candles[candles.length - 1];
+  if (!last || last.time !== t - ivMs) {
+    _KLINE_CACHE.delete(key); // gap: let REST reseed
+    return;
   }
-  // Incremental per-symbol scalper state update on configured scalp interval
-  const S = getSettings();
-  if (iv === S.scalp_interval) {
-    const existing = SCALP_STATES.get(sym);
-    if (existing) {
-      const updated = stepScalpState(existing, c, scalpConfigFromSettings(S), wsSpreadPct(sym));
-      SCALP_STATES.set(sym, updated);
-    }
-  }
+  candles.push(c);
+  if (candles.length > WS_KLINE_KEEP) candles.splice(0, candles.length - WS_KLINE_KEEP);
+  _KLINE_CACHE.set(key, { ts: Date.now() / 1000, candles, ws: true });
 }
 
 function _wsOnMessage(raw: unknown): void {
@@ -1186,7 +976,7 @@ function _wsOnMessage(raw: unknown): void {
     return;
   }
   const stream = String(msg?.stream || "");
-  const data = msg?.data ?? msg;
+  const data = msg?.data;
   if (!data) return;
   if (stream === "!ticker@arr" && Array.isArray(data)) {
     for (const t of data) {
@@ -1216,8 +1006,6 @@ function _wsOnMessage(raw: unknown): void {
       WS.marks.set(String(r.s), { markPrice: Number(r.p || 0), fundingRate: Number(r.r || 0) });
     }
     WS.markTs = Date.now();
-  } else if (data.e === "bookTicker" || stream.endsWith("@bookTicker")) {
-    _wsOnBookTicker(data);
   } else if (data.e === "kline" && data.k) {
     _wsOnKline(data.k);
   }
@@ -1232,24 +1020,17 @@ async function _wsSend(method: "SUBSCRIBE" | "UNSUBSCRIBE", params: string[]): P
     } catch {
       return;
     }
-    await sleep(300);
+    await sleep(300); // Binance allows 10 incoming messages per second
   }
 }
 
-/** Keep kline_<interval> + @bookTicker subscriptions in sync with discovery/watchlist + open signals (1m). */
+/** Keep kline subscriptions in sync with the scan pool (5m/15m) and open signals (1m). */
 export async function syncMarketStreams(): Promise<void> {
-  const S = getSettings();
-  const iv = S.scalp_interval || "5m";
   const want = new Set<string>();
   for (const c of DISCOVERY_STATE.pool) {
     const s = c.symbol.toLowerCase();
-    want.add(`${s}@kline_${iv}`);
-    want.add(`${s}@bookTicker`);
-  }
-  for (const w of WATCHLIST_STATE.items) {
-    const s = w.symbol.toLowerCase();
-    want.add(`${s}@kline_${iv}`);
-    want.add(`${s}@bookTicker`);
+    want.add(`${s}@kline_5m`);
+    want.add(`${s}@kline_15m`);
   }
   for (const s of openSignals()) want.add(`${s.symbol.toLowerCase()}@kline_1m`);
   if (!WS.connected) return;
@@ -1267,11 +1048,9 @@ function _wsConnect(): void {
     log.warning("[WS] WebSocket not available in this Node version; using REST only");
     return;
   }
-  const S = getSettings();
-  const baseStreams = S.market_type === "spot" ? "!ticker@arr" : "!ticker@arr/!markPrice@arr@1s";
   let sock: WsLike;
   try {
-    sock = new Ctor(`${getWsBaseUrl()}?streams=${baseStreams}`) as WsLike;
+    sock = new Ctor(`${WS_URL}?streams=!ticker@arr/!markPrice@arr@1s`) as WsLike;
   } catch (e) {
     log.warning("[WS] connect failed:", e instanceof Error ? e.message : e);
     setTimeout(_wsConnect, 15_000);
@@ -1282,12 +1061,12 @@ function _wsConnect(): void {
     WS.connected = true;
     WS.lastMsg = Date.now();
     WS.subs.clear();
-    log.info(`[WS] connected to Binance ${S.market_type} stream${WS.reconnects ? ` (reconnect #${WS.reconnects})` : ""}`);
+    log.info(`[WS] connected to Binance market stream${WS.reconnects ? ` (reconnect #${WS.reconnects})` : ""}`);
     void syncMarketStreams();
   };
   sock.onmessage = (ev) => _wsOnMessage(ev.data);
   sock.onerror = () => {
-    // onclose follows and schedules reconnect
+    // onclose follows and schedules the reconnect
   };
   sock.onclose = () => {
     const was = WS.connected;
@@ -1417,32 +1196,349 @@ export function hasGap(candles: Candle[], intervalMs: number, tail = 60): boolea
 }
 
 // ---------------------------------------------------------------------------
-// EMA + VWAP / RSI MOMENTUM SCALPER STRATEGY
-//   - Fast EMA (default 9) & Slow EMA (default 21)
-//   - Session/Intraday VWAP (resets at 00:00 UTC)
-//   - RSI (default 14) momentum band (LONG 52-72, SHORT 28-48)
-//   - Volume spike (>= 1.3x Rolling Avg Volume 20) + directional candle body
-//   - Filters: choppy VWAP/EMA whipsaw, bid-ask spread (max_spread_pct), per-symbol cooldown
+// EMA 9 / 15 / 200 PULLBACK STRATEGY
+//   15M  trend direction: price vs EMA200 and EMA9 vs EMA15
+//   5M   pullback into the EMA 9/15 zone -> rejection pattern (signal candle)
+//        -> a later 5M candle CLOSES beyond the signal candle high/low and the
+//           last minor swing (break of structure) -> entry
+//   SL   beyond the pullback swing, TP >= min_rr (1:2)
 // ---------------------------------------------------------------------------
 export const STRATEGY = {
-  id: "EMA_VWAP_RSI_SCALP",
-  label: "EMA + VWAP / RSI Scalper",
-  ema: { fast: 9, slow: 21 },
+  id: "EMA_9_15_200",
+  label: "EMA 9/15/200 Pullback",
+  ema: { fast: 9, mid: 15, trend: 200 },
   rsiPeriod: 14,
   atrPeriod: 14,
   volSmaPeriod: 20,
 } as const;
 
-export type Frame = "1m" | "3m" | "5m" | "15m";
-export const BARS_NEEDED: Record<Frame, number> = { "1m": 80, "3m": 80, "5m": 80, "15m": 80 };
-export const FETCH_LIMIT: Record<Frame, number> = { "1m": 150, "3m": 150, "5m": 150, "15m": 150 };
+export type Frame = "15m" | "5m";
+export const BARS_NEEDED: Record<Frame, number> = { "15m": 230, "5m": 60 };
+export const FETCH_LIMIT: Record<Frame, number> = { "15m": 300, "5m": 100 };
+
+const MAX_RUN_BARS = 30; // longest pullback episode tracked (5M candles)
+const BOS_BARS = 3; // minor structure = extreme of the last N candles before the entry candle
+const MIN_RISK_ATR = 0.6; // a stop tighter than this (x 5M ATR) is noise, the stop is widened
+const MIN_RISK_PCT = 0.2; // stop never closer than this % (fees + spread)
+const CHASE_ATR = 1.5; // entry close may not be further than this (x 5M ATR) from the 5M EMA9
+const MIN_BODY_RATIO = 0.4;
+const MIN_CLOSE_LOCATION = 0.6;
 
 export type Dir = "LONG" | "SHORT";
 export type Bias = Dir | "NEUTRAL";
-export type EntryPattern = "EMA_VWAP_RSI";
+export type EntryPattern = "EMA_REJECTION" | "ENGULFING" | "PIN_BAR" | "INSIDE_BAR" | "MOMENTUM";
+
+export const PATTERN_WEIGHT: Record<EntryPattern, number> = {
+  EMA_REJECTION: 1.0,
+  ENGULFING: 1.0,
+  PIN_BAR: 0.95,
+  MOMENTUM: 0.9,
+  INSIDE_BAR: 0.85,
+};
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 const clamp01 = (n: number): number => Math.max(0, Math.min(1, n));
+
+export interface TrendResult {
+  bias: Bias;
+  strength: number; // 0..1
+  price: number;
+  ema9: number;
+  ema15: number;
+  ema200: number;
+  atr: number;
+  atrPct: number;
+  rsi: number;
+  reason?: string;
+}
+
+/** 15M trend: LONG = close > EMA200 and EMA9 > EMA15; SHORT = close < EMA200 and EMA9 < EMA15. */
+export function trend15m(c15: Candle[]): TrendResult {
+  const empty: TrendResult = {
+    bias: "NEUTRAL", strength: 0, price: 0, ema9: 0, ema15: 0, ema200: 0, atr: 0, atrPct: 0, rsi: 50,
+    reason: "insufficient 15M data",
+  };
+  if (c15.length < BARS_NEEDED["15m"]) return empty;
+  const E = STRATEGY.ema;
+  const closes = c15.map((x) => x.close);
+  const e9 = emaSeries(closes, E.fast);
+  const e15 = emaSeries(closes, E.mid);
+  const e200 = emaSeries(closes, E.trend);
+  const n = closes.length - 1;
+  const price = closes[n];
+  const a = atr(c15, STRATEGY.atrPeriod);
+  if (!(a > 0) || !(price > 0)) return empty;
+  const base = {
+    price, ema9: e9[n], ema15: e15[n], ema200: e200[n], atr: a, atrPct: (a / price) * 100,
+    rsi: rsi(closes, STRATEGY.rsiPeriod),
+  };
+  let bias: Bias = "NEUTRAL";
+  if (price > e200[n] && e9[n] > e15[n]) bias = "LONG";
+  else if (price < e200[n] && e9[n] < e15[n]) bias = "SHORT";
+  if (bias === "NEUTRAL") {
+    const side = price > e200[n] ? "above" : "below";
+    return { ...base, bias, strength: 0, reason: `15M trend not aligned (price ${side} EMA200, EMA9/15 disagree)` };
+  }
+  const long = bias === "LONG";
+  const slope = e200[n] - e200[Math.max(0, n - 10)];
+  const slopeOk = long ? slope > 0 : slope < 0;
+  const strength =
+    0.5 * clamp01(Math.abs(price - e200[n]) / (2 * a)) +
+    0.3 * clamp01(Math.abs(e9[n] - e15[n]) / (0.5 * a)) +
+    0.2 * (slopeOk ? 1 : 0);
+  return { ...base, bias, strength };
+}
+
+export type SetupStage = "none" | "pullback" | "pattern" | "confirmed";
+
+export interface Setup5mResult {
+  ok: boolean;
+  stage: SetupStage;
+  reason?: "no_data" | "no_pullback" | "structure_broken" | "no_pattern" | "no_break" | "candle" | "volume" | "extended";
+  pattern?: EntryPattern;
+  patternQ: number; // 0..1
+  price: number; // last closed 5M close
+  ema9: number;
+  ema15: number;
+  atr: number; // 5M ATR
+  rsi: number; // 5M RSI
+  zoneLevel: number; // EMA zone edge price pulls back to (max EMA for LONG, min EMA for SHORT)
+  distAtr: number; // distance from the zone (ATR units, 0 = inside)
+  proxPct: number; // same distance in % of price
+  breakLevel?: number; // level a 5M close must break (signal candle high/low + minor structure)
+  start?: number; // open time of the first candle of the pullback episode (pullback id)
+  extreme?: number; // pullback low (LONG) / high (SHORT) up to the entry candle
+  touchAtr?: number; // deepest approach to EMA15 (ATR units; 0 = touched EMA15 exactly)
+  barTs: number;
+  volRatio: number;
+  bodyRatio: number;
+  closeLoc: number;
+}
+
+interface PatternHit {
+  pattern: EntryPattern;
+  q: number;
+}
+
+/**
+ * Rejection pattern on candle s (the signal candle), in the trade direction.
+ * Priority: Engulfing > Pin bar > EMA rejection > Inside bar > Momentum.
+ */
+export function detectPattern5m(
+  c5: Candle[], s: number, dir: Dir, zoneTop: number[], zoneBot: number[], e9: number[], e15: number[]
+): PatternHit | null {
+  if (s < 12 || s >= c5.length) return null;
+  const long = dir === "LONG";
+  const c = c5[s];
+  const p = c5[s - 1];
+  const range = c.high - c.low;
+  if (!(range > 0)) return null;
+  const body = Math.abs(c.close - c.open);
+  const upper = c.high - Math.max(c.open, c.close);
+  const lower = Math.min(c.open, c.close) - c.low;
+  const wickToward = long ? lower : upper; // rejection wick (into the EMA zone)
+  const wickAway = long ? upper : lower;
+  const withTrend = long ? c.close > c.open : c.close < c.open;
+  const closeLoc = long ? (c.close - c.low) / range : (c.high - c.close) / range;
+  const touches = (i: number) => (long ? c5[i].low <= zoneTop[i] : c5[i].high >= zoneBot[i]);
+  const emaHi = Math.max(e9[s], e15[s]);
+  const emaLo = Math.min(e9[s], e15[s]);
+  const backOutside = long ? c.close > emaHi : c.close < emaLo;
+  const holdsMid = long ? c.close > emaLo : c.close < emaHi;
+
+  // 1. Engulfing: counter-trend candle fully engulfed by a with-trend body
+  const pBody = Math.abs(p.close - p.open);
+  const pAgainst = long ? p.close < p.open : p.close > p.open;
+  if (
+    withTrend && pAgainst && pBody > 0 && body > pBody && body / range >= 0.5 && (touches(s) || touches(s - 1)) && holdsMid &&
+    (long ? c.close >= p.open && c.open <= p.close : c.close <= p.open && c.open >= p.close)
+  ) {
+    return { pattern: "ENGULFING", q: 0.6 + 0.4 * clamp01(body / pBody - 1) };
+  }
+
+  // 2. Hammer / pin bar: long wick into the zone, small body, close in the trend half
+  if (touches(s) && wickToward >= 2 * body && wickToward >= 0.55 * range && wickAway <= 0.3 * range && closeLoc >= 0.5 && holdsMid) {
+    return { pattern: "PIN_BAR", q: clamp01(wickToward / range) };
+  }
+
+  // 3. EMA rejection: touches the zone and closes back beyond both EMAs with a visible rejection wick
+  if (touches(s) && withTrend && backOutside && wickToward >= 0.3 * range && closeLoc >= MIN_CLOSE_LOCATION) {
+    return { pattern: "EMA_REJECTION", q: 0.5 * closeLoc + 0.5 * clamp01(wickToward / range / 0.6) };
+  }
+
+  // 4. Inside bar: candle inside the previous candle's range, at the zone
+  const pRange = p.high - p.low;
+  if (pRange > 0 && c.high <= p.high && c.low >= p.low && range < pRange && (touches(s) || touches(s - 1)) && holdsMid) {
+    return { pattern: "INSIDE_BAR", q: 0.6 + 0.4 * clamp01(1 - range / pRange) };
+  }
+
+  // 5. Momentum continuation: 2-3 pullback candles, then a strong with-trend candle back beyond the EMAs
+  let against = 0;
+  let touchedRecently = false;
+  for (let i = s - 3; i < s; i++) {
+    if (long ? c5[i].close < c5[i].open : c5[i].close > c5[i].open) against += 1;
+    if (touches(i)) touchedRecently = true;
+  }
+  let avgBody = 0;
+  for (let i = s - 10; i < s; i++) avgBody += Math.abs(c5[i].close - c5[i].open);
+  avgBody /= 10;
+  if (
+    withTrend && backOutside && against >= 2 && (touchedRecently || touches(s)) &&
+    body / range >= 0.6 && avgBody > 0 && body >= 1.3 * avgBody && closeLoc >= 0.7
+  ) {
+    return { pattern: "MOMENTUM", q: clamp01(body / range) };
+  }
+  return null;
+}
+
+/**
+ * 5M pullback + rejection + break of structure, on CLOSED candles only.
+ *   signal candle s in {n-1, n-2}: valid rejection pattern after a touch of the EMA 9/15 zone
+ *   entry candle n (last closed): first close beyond the signal candle and the last minor swing
+ */
+export function detectSetup5m(c5: Candle[], dir: Dir, S: Settings): Setup5mResult {
+  const none: Setup5mResult = {
+    ok: false, stage: "none", reason: "no_data", patternQ: 0, price: 0, ema9: 0, ema15: 0, atr: 0, rsi: 50,
+    zoneLevel: 0, distAtr: 99, proxPct: 99, barTs: 0, volRatio: 0, bodyRatio: 0, closeLoc: 0,
+  };
+  if (c5.length < BARS_NEEDED["5m"]) return none;
+  const long = dir === "LONG";
+  const E = STRATEGY.ema;
+  const closes = c5.map((x) => x.close);
+  const e9 = emaSeries(closes, E.fast);
+  const e15 = emaSeries(closes, E.mid);
+  const n = c5.length - 1;
+  const last = c5[n];
+  const a = atr(c5, STRATEGY.atrPeriod);
+  if (!(a > 0) || !(last.close > 0)) return none;
+  const tol = S.pullback_tol_atr * a;
+  const zoneTop = e9.map((v, i) => Math.max(v, e15[i]) + tol);
+  const zoneBot = e9.map((v, i) => Math.min(v, e15[i]) - tol);
+  const touch = (i: number) => (long ? c5[i].low <= zoneTop[i] : c5[i].high >= zoneBot[i]);
+  // A pullback candle that CLOSES well through the zone breaks the setup
+  const broke = (i: number) =>
+    long ? c5[i].close < Math.min(e9[i], e15[i]) - tol - 1.0 * a : c5[i].close > Math.max(e9[i], e15[i]) + tol + 1.0 * a;
+
+  const range = Math.max(last.high - last.low, 1e-12);
+  const zoneLevel = long ? Math.max(e9[n], e15[n]) : Math.min(e9[n], e15[n]);
+  const dist = long ? Math.max(0, last.low - zoneTop[n]) : Math.max(0, zoneBot[n] - last.high);
+  const base: Setup5mResult = {
+    ok: false, stage: "none", patternQ: 0, price: last.close, ema9: e9[n], ema15: e15[n], atr: a,
+    rsi: rsi(closes, STRATEGY.rsiPeriod), zoneLevel,
+    distAtr: Math.abs(last.close - zoneLevel) <= tol ? 0 : dist / a,
+    proxPct: (Math.abs(last.close - zoneLevel) / last.close) * 100,
+    barTs: last.time, volRatio: 0,
+    bodyRatio: Math.abs(last.close - last.open) / range,
+    closeLoc: long ? (last.close - last.low) / range : (last.high - last.close) / range,
+  };
+
+  const L = Math.max(2, Math.trunc(S.pullback_lookback));
+  // Pullback episode ending at `ref`: latest touch in the window, extended back over contiguous touches
+  const episode = (ref: number): { start: number; ok: boolean } | null => {
+    let j = -1;
+    for (let i = ref; i >= Math.max(1, ref - L + 1); i--) {
+      if (touch(i)) {
+        j = i;
+        break;
+      }
+    }
+    if (j < 0) return null;
+    let start = j;
+    while (start - 1 >= Math.max(1, ref - MAX_RUN_BARS) && touch(start - 1)) start--;
+    for (let i = start; i <= ref; i++) if (broke(i)) return { start, ok: false };
+    return { start, ok: true };
+  };
+  const volAt = (i: number): number => {
+    const P = STRATEGY.volSmaPeriod;
+    if (i - P < 0) return 0;
+    let sum = 0;
+    for (let k = i - P; k < i; k++) sum += c5[k].volume;
+    return sum > 0 ? c5[i].volume / (sum / P) : 0;
+  };
+  const extremeFrom = (from: number, to: number): number => {
+    let x = long ? Infinity : -Infinity;
+    for (let i = from; i <= to; i++) x = long ? Math.min(x, c5[i].low) : Math.max(x, c5[i].high);
+    return x;
+  };
+  const touchAtrOf = (from: number, to: number): number => {
+    const x = extremeFrom(from, to);
+    // signed distance of the deepest point to EMA15 (positive = stopped before EMA15)
+    let best = Infinity;
+    for (let i = from; i <= to; i++) {
+      const d = long ? (x - e15[i]) / a : (e15[i] - x) / a;
+      if (Math.abs(d) < Math.abs(best)) best = d;
+    }
+    return best;
+  };
+
+  // --- Stage 3: confirmed entry on the last closed candle ---------------------------------
+  let failure: Setup5mResult | null = null;
+  for (const s of [n - 1, n - 2]) {
+    const ep = episode(s);
+    if (!ep || !ep.ok) continue;
+    const hit = detectPattern5m(c5, s, dir, zoneTop, zoneBot, e9, e15);
+    if (!hit) continue;
+    const sig = c5[s];
+    // The signal candle must not have been invalidated or already broken before the entry candle
+    let stale = false;
+    for (let i = s + 1; i <= n; i++) {
+      if (long ? c5[i].close < sig.low : c5[i].close > sig.high) stale = true;
+      if (i < n && (long ? c5[i].close > sig.high : c5[i].close < sig.low)) stale = true;
+    }
+    if (stale) continue;
+    let minor = long ? -Infinity : Infinity;
+    for (let i = Math.max(0, n - BOS_BARS); i < n; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
+    const breakLevel = long ? Math.max(minor, sig.high) : Math.min(minor, sig.low);
+    const volRatio = Math.max(volAt(s), volAt(n));
+    const res: Setup5mResult = {
+      ...base, stage: "pattern", pattern: hit.pattern, patternQ: hit.q, breakLevel, start: c5[ep.start].time,
+      extreme: extremeFrom(ep.start, n), touchAtr: touchAtrOf(ep.start, s), volRatio,
+    };
+    const broken = long ? last.close > breakLevel : last.close < breakLevel;
+    if (!broken) {
+      failure ??= { ...res, reason: "no_break" };
+      continue;
+    }
+    const withTrend = long ? last.close > last.open : last.close < last.open;
+    const beyondEmas = long ? last.close > Math.max(e9[n], e15[n]) : last.close < Math.min(e9[n], e15[n]);
+    if (!withTrend || !beyondEmas || base.bodyRatio < MIN_BODY_RATIO * 0.75 || base.closeLoc < 0.5) {
+      failure = { ...res, reason: "candle" };
+      continue;
+    }
+    if (!(volRatio >= S.volume_mult_min)) {
+      failure = { ...res, reason: "volume" };
+      continue;
+    }
+    if (Math.abs(last.close - e9[n]) > CHASE_ATR * a) {
+      failure = { ...res, reason: "extended" };
+      continue;
+    }
+    return { ...res, ok: true, stage: "confirmed", reason: undefined };
+  }
+  if (failure && failure.reason !== "no_break") return failure;
+
+  // --- Stage 2: the last closed candle is a signal candle, waiting for the break ----------
+  const epN = episode(n);
+  if (epN && !epN.ok) return { ...base, reason: "structure_broken", start: c5[epN.start].time };
+  if (epN) {
+    const hit = detectPattern5m(c5, n, dir, zoneTop, zoneBot, e9, e15);
+    if (hit) {
+      let minor = long ? -Infinity : Infinity;
+      for (let i = Math.max(0, n - BOS_BARS + 1); i <= n; i++) minor = long ? Math.max(minor, c5[i].high) : Math.min(minor, c5[i].low);
+      return {
+        ...base, stage: "pattern", reason: "no_break", pattern: hit.pattern, patternQ: hit.q, breakLevel: minor,
+        start: c5[epN.start].time, extreme: extremeFrom(epN.start, n), touchAtr: touchAtrOf(epN.start, n),
+        volRatio: volAt(n),
+      };
+    }
+    if (failure) return failure; // pattern earlier, break not yet confirmed
+    return { ...base, stage: "pullback", reason: "no_pattern", start: c5[epN.start].time, extreme: extremeFrom(epN.start, n) };
+  }
+  if (failure) return failure;
+
+  // --- Stage 0: still waiting for price to pull back into the EMA 9/15 zone ---------------
+  return { ...base, reason: "no_pullback" };
+}
 
 export interface SignalRecord {
   id: string;
@@ -1457,16 +1553,6 @@ export interface SignalRecord {
   atr_pct_15m: number;
   trend_15m?: string;
   pullback_key?: string;
-  reason?: string;
-  filter_status?: string;
-  vwap?: number;
-  ema_fast?: number;
-  ema_slow?: number;
-  rsi?: number;
-  volume_ratio?: number;
-  spread_pct?: number | null;
-  whipsaw_crosses?: number;
-  interval?: string;
   status: string;
   created_ts: number;
   closed_ts: number | null;
@@ -1497,48 +1583,88 @@ function round8(n: number): number {
   return Math.round(n * 1e8) / 1e8;
 }
 
-export function scalpSignalKey(symbol: string, dir: Dir, barTs: number): string {
-  return `${symbol}:${dir}:${barTs}`;
+export function pullbackKey(symbol: string, dir: Dir, start: number): string {
+  return `${symbol}:${dir}:${start}`;
 }
 
-export function buildScalpSignalRecord(
-  symbol: string,
-  ev: ScalpEvaluation,
-  S: Settings
-): SignalRecord | null {
-  if (!ev.ok || (ev.direction !== "LONG" && ev.direction !== "SHORT") || ev.sl === null || ev.tp === null) {
-    return null;
+export interface SignalContext {
+  trend: TrendResult;
+  liquidity: number; // discovery score 0..100
+}
+
+/**
+ * Score 0..100: 15M trend 25 + pattern 20 + EMA zone touch 15 + entry candle 15 + volume 10
+ *               + 5M RSI 5 + liquidity 5 + stop quality 5
+ */
+export function scoreSetup(dir: Dir, st: Setup5mResult, ctx: SignalContext, riskAtr: number, S: Settings): number {
+  const pattern = st.pattern ? PATTERN_WEIGHT[st.pattern] * clamp01(st.patternQ) : 0;
+  // Best: the pullback reached EMA15; a wick may pierce it by up to 0.5 ATR without penalty
+  const t = st.touchAtr ?? 1.2;
+  const touchQ = t >= 0 ? clamp01(1 - t / 1.2) : clamp01(1 - (-t - 0.5) / 1.5);
+  const candleQ = (clamp01((st.bodyRatio - 0.3) / 0.5) + clamp01((st.closeLoc - 0.5) / 0.4)) / 2;
+  const volQ = clamp01(0.4 + (0.6 * (st.volRatio - S.volume_mult_min)) / 1.0);
+  const r = st.rsi;
+  const rsiQ = dir === "LONG"
+    ? (r >= 45 && r <= 70 ? 1 : clamp01(1 - Math.min(Math.abs(r - 45), Math.abs(r - 70)) / 15))
+    : (r <= 55 && r >= 30 ? 1 : clamp01(1 - Math.min(Math.abs(r - 55), Math.abs(r - 30)) / 15));
+  const stopQ = riskAtr >= 0.8 && riskAtr <= 2.5 ? 1 : riskAtr < 0.8 ? clamp01((riskAtr - 0.4) / 0.4) : clamp01(1 - (riskAtr - 2.5) / 2);
+  const score =
+    25 * clamp01(ctx.trend.strength) +
+    20 * pattern +
+    15 * touchQ +
+    15 * candleQ +
+    10 * volQ +
+    5 * rsiQ +
+    5 * clamp01(ctx.liquidity / 100) +
+    5 * stopQ;
+  return round1(score);
+}
+
+export type SignalBuild =
+  | { sig: SignalRecord; reason?: undefined; score: number }
+  | { sig: null; reason: "rr_or_sl" | "low_score"; score: number };
+
+/** SL beyond the pullback swing (+ 5M ATR buffer), TP = entry + risk x min_rr. */
+export function buildSignal(symbol: string, dir: Dir, st: Setup5mResult, ctx: SignalContext, S: Settings): SignalBuild {
+  const long = dir === "LONG";
+  const entry = st.price;
+  const a = st.atr;
+  if (!(entry > 0) || !(a > 0) || !st.ok || st.extreme === undefined) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const buffer = S.sl_atr_mult * a;
+  let sl = long ? st.extreme - buffer : st.extreme + buffer;
+  const minRisk = Math.max(MIN_RISK_ATR * a, entry * MIN_RISK_PCT / 100);
+  if ((long ? entry - sl : sl - entry) < minRisk) sl = long ? entry - minRisk : entry + minRisk;
+  const risk = long ? entry - sl : sl - entry;
+  if (!(risk > 0) || !Number.isFinite(risk) || (risk / entry) * 100 > S.max_sl_pct) {
+    return { sig: null, reason: "rr_or_sl", score: 0 };
   }
+  const tp = long ? entry + risk * S.min_rr : entry - risk * S.min_rr;
+  if (!(tp > 0)) return { sig: null, reason: "rr_or_sl", score: 0 };
+  const score = scoreSetup(dir, st, ctx, risk / a, S);
+  if (score < S.min_score) return { sig: null, reason: "low_score", score };
   return {
-    id: crypto.randomUUID(),
-    symbol,
-    direction: ev.direction,
-    entry: round8(ev.entry),
-    sl: round8(ev.sl),
-    tp: round8(ev.tp),
-    rr: ev.rr,
-    score: ev.confidence,
-    setup: STRATEGY.id,
-    atr_pct_15m: Math.round(ev.atrPct * 1000) / 1000,
-    trend_15m: ev.direction,
-    pullback_key: scalpSignalKey(symbol, ev.direction, ev.barTs),
-    reason: ev.reason,
-    filter_status: ev.filterStatus,
-    vwap: round8(ev.vwap),
-    ema_fast: round8(ev.emaFast),
-    ema_slow: round8(ev.emaSlow),
-    rsi: ev.rsi,
-    volume_ratio: ev.volumeRatio,
-    spread_pct: ev.spreadPct,
-    whipsaw_crosses: ev.whipsawCrosses,
-    interval: S.scalp_interval || "5m",
-    status: "OPEN",
-    created_ts: nowMs(),
-    closed_ts: null,
-    close_price: null,
-    pnl_pct: null,
-    auto_trade: false,
-    order_ids: {},
+    score,
+    sig: {
+      id: crypto.randomUUID(),
+      symbol,
+      direction: dir,
+      entry: round8(entry),
+      sl: round8(sl),
+      tp: round8(tp),
+      rr: S.min_rr,
+      score,
+      setup: st.pattern ?? STRATEGY.id,
+      atr_pct_15m: Math.round(ctx.trend.atrPct * 1000) / 1000,
+      trend_15m: ctx.trend.bias,
+      pullback_key: pullbackKey(symbol, dir, st.start ?? 0),
+      status: "OPEN",
+      created_ts: nowMs(),
+      closed_ts: null,
+      close_price: null,
+      pnl_pct: null,
+      auto_trade: false,
+      order_ids: {},
+    },
   };
 }
 
@@ -1558,7 +1684,7 @@ export interface WatchlistRow {
   spread_pct: number | null;
 }
 
-export type SetupCategory = "EMA_VWAP_RSI" | "PULLBACK" | EntryPattern | "NONE";
+export type SetupCategory = "PULLBACK" | EntryPattern | "NONE";
 export type OpportunityState = "READY" | "APPROACHING" | "BUILDING" | "INVALID" | "COOLDOWN" | "SIGNALED";
 
 export interface DiscoveryCoin {
@@ -1583,12 +1709,6 @@ export interface DiscoveryCoin {
   rsi_15m: number | null;
   atr_pct_15m: number | null;
   volume_ratio: number | null;
-  vwap?: number | null;
-  ema_fast?: number | null;
-  ema_slow?: number | null;
-  rsi_scalp?: number | null;
-  whipsaw_crosses?: number | null;
-  filter_status?: string;
   invalid_reason?: string;
   last_eval_ts: number;
 }
@@ -1628,12 +1748,6 @@ export interface PriorityWatchlistEntry extends WatchlistRow {
   atr_pct_15m: number | null;
   volume_ratio: number | null;
   funding_rate_pct: number;
-  vwap?: number | null;
-  ema_fast?: number | null;
-  ema_slow?: number | null;
-  rsi_scalp?: number | null;
-  whipsaw_crosses?: number | null;
-  filter_status?: string;
   invalid_reason?: string;
   added_ts: number;
   last_checked_ts: number;
@@ -1663,7 +1777,7 @@ export async function tickersCached(ttl = 10): Promise<any[]> {
   if (_TICKER_CACHE.pending) return _TICKER_CACHE.pending;
   _TICKER_CACHE.pending = (async () => {
     try {
-      const rows = await getMarketClient().ticker24hr(); // weight 40: one request shared by every caller
+      const rows = await MARKET.ticker24hr(); // weight 40: one request shared by every caller
       if (Array.isArray(rows)) {
         _TICKER_CACHE.ts = Date.now() / 1000;
         _TICKER_CACHE.rows = rows;
@@ -1689,7 +1803,7 @@ export async function allMarkPricesCached(
   if (_MARK_PENDING) return _MARK_PENDING;
   _MARK_PENDING = (async () => {
     try {
-      const rows = await getMarketClient().markPrice();
+      const rows = await MARKET.markPrice();
       const map = new Map<string, { markPrice: number; fundingRate: number }>();
       if (Array.isArray(rows)) {
         for (const r of rows) {
@@ -1781,12 +1895,6 @@ function _toPriorityEntry(
     atr_pct_15m: coin.atr_pct_15m,
     volume_ratio: coin.volume_ratio,
     funding_rate_pct: coin.funding_rate_pct,
-    vwap: coin.vwap ?? null,
-    ema_fast: coin.ema_fast ?? null,
-    ema_slow: coin.ema_slow ?? null,
-    rsi_scalp: coin.rsi_scalp ?? null,
-    whipsaw_crosses: coin.whipsaw_crosses ?? null,
-    filter_status: coin.filter_status,
     invalid_reason: coin.invalid_reason,
     added_ts: prev?.added_ts ?? now,
     last_checked_ts: now,
@@ -1824,7 +1932,7 @@ export async function runMarketDiscovery(force = false): Promise<DiscoveryState>
 
     let books: Record<string, any> = {};
     try {
-      const bList = await getMarketClient().bookTickers();
+      const bList = await MARKET.bookTickers();
       for (const row of bList || []) {
         books[row.symbol] = row;
       }
@@ -2034,7 +2142,7 @@ export function addSignal(sig: SignalRecord): void {
   }
   saveJson(F_SIGNALS, STATE.signals);
   void syncMarketStreams(); // start the 1m stream for SL/TP checks right away
-  _notify(`🚨 New signal \n      ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
+  _notify(`🚨 New signal ${escHtml(stripUsdt(sig.symbol))} ${escHtml(sig.direction)}`);
   if (sig.auto_trade) {
     void _executeTrade(sig);
   }
@@ -2309,11 +2417,10 @@ export function reloadPullbackStore(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Coin evaluation (EMA + VWAP / RSI Momentum Scalper with incremental state)
+// Coin evaluation (hybrid EMA Pullback + Momentum Continuation)
 // ---------------------------------------------------------------------------
 interface EvalCtx {
   funding: Map<string, number>;
-  spreads: Map<string, number>;
   openSyms: Set<string>;
 }
 
@@ -2346,57 +2453,35 @@ function _entryToCoin(item: PriorityWatchlistEntry): DiscoveryCoin {
     rsi_15m: item.rsi_15m,
     atr_pct_15m: item.atr_pct_15m,
     volume_ratio: item.volume_ratio,
-    vwap: item.vwap ?? null,
-    ema_fast: item.ema_fast ?? null,
-    ema_slow: item.ema_slow ?? null,
-    rsi_scalp: item.rsi_scalp ?? null,
-    whipsaw_crosses: item.whipsaw_crosses ?? null,
-    filter_status: item.filter_status,
     last_eval_ts: item.last_checked_ts,
   };
 }
 
-/** Warm up or reuse incremental SymbolScalpState for a symbol from historical klines. */
-export async function warmupSymbolScalpState(
-  symbol: string,
-  S: Settings,
-  spreadPct: number | null = null
-): Promise<SymbolScalpState | null> {
-  const cfg = scalpConfigFromSettings(S);
-  const iv = cfg.interval;
-  const ivMs = _INTERVAL_MS[iv] ?? 300_000;
-  const needBars = Math.max(80, cfg.emaSlow + 30, cfg.rsiPeriod + 30, cfg.volumeSmaPeriod + 30);
-  const existing = SCALP_STATES.get(symbol);
-  const latestClosed = Math.floor(nowMs() / ivMs) * ivMs - ivMs;
-  if (existing && existing.interval === iv && existing.candles.length >= needBars && existing.lastBarTs >= latestClosed) {
-    if (spreadPct !== null) existing.lastSpreadPct = spreadPct;
-    return existing;
-  }
-  const candles = await closedCandles(symbol, iv, Math.max(needBars, 150));
-  if (candles.length < needBars || hasGap(candles, ivMs, Math.min(40, candles.length))) {
-    return null;
-  }
-  const state = initScalpState(symbol, iv, candles, cfg, spreadPct);
-  if (existing) {
-    state.lastSignalTs = existing.lastSignalTs;
-    state.lastSignalDir = existing.lastSignalDir;
-  }
-  SCALP_STATES.set(symbol, state);
-  return state;
+/** Ranking score 0..100: 15M trend 35 + closeness to the 5M EMA 9/15 zone 35 + market activity 15 + discovery/liquidity 15. */
+function rankScore(coin: DiscoveryCoin, trendStrength: number, st: Setup5mResult): number {
+  const trend = clamp01(trendStrength) * 35;
+  const prox = st.stage === "pattern" || st.stage === "confirmed"
+    ? 35
+    : st.stage === "pullback"
+      ? 30
+      : 35 * Math.max(0, 1 - st.distAtr / 4);
+  const activity = Math.min(15, Math.abs(coin.change_pct) / 8 * 15);
+  const discovery = Math.min(15, coin.discovery_score * 0.15);
+  return Math.round(Math.min(100, trend + prox + activity + discovery) * 10) / 10;
 }
 
-function scalpRankScore(coin: DiscoveryCoin, ev: ScalpEvaluation): number {
-  if (ev.ok) return ev.confidence;
-  const emaBias = ev.emaFast > 0 && ev.emaSlow > 0 && ev.atr > 0
-    ? clamp01(Math.abs(ev.emaFast - ev.emaSlow) / (0.6 * ev.atr)) * 30
-    : 0;
-  const vwapAlign = ev.vwap > 0 && ev.entry > 0 && ((ev.emaFast > ev.emaSlow && ev.entry > ev.vwap) || (ev.emaFast < ev.emaSlow && ev.entry < ev.vwap)) ? 20 : 5;
-  const volPts = Math.min(20, (ev.volumeRatio / 1.5) * 20);
-  const liqPts = Math.min(20, coin.discovery_score * 0.2);
-  const penalty = ev.filterStatus === "WHIPSAW" || ev.filterStatus === "SPREAD_TOO_HIGH" ? 0.4 : 1;
-  return Math.round(Math.min(95, (emaBias + vwapAlign + volPts + liqPts) * penalty) * 10) / 10;
-}
+const PATTERN_LABEL: Record<EntryPattern, string> = {
+  EMA_REJECTION: "EMA rejection",
+  ENGULFING: "engulfing",
+  PIN_BAR: "pin bar",
+  INSIDE_BAR: "inside bar",
+  MOMENTUM: "momentum candle",
+};
 
+/**
+ * mode "rank": 15M trend + 5M pullback state (used to rank the pool every few minutes, never signals)
+ * mode "full": same pass, and builds the signal when the last closed 5M candle confirmed the entry
+ */
 export async function evaluateCoin(
   base: DiscoveryCoin,
   S: Settings,
@@ -2426,139 +2511,114 @@ export async function evaluateCoin(
   if (ctx.openSyms.has(sym) || inCooldown(sym, S)) {
     count("cooldown_or_open");
     coin.setup_state = "COOLDOWN";
-    coin.filter_status = "COOLDOWN";
     coin.invalid_reason = ctx.openSyms.has(sym) ? "active signal open" : "in cooldown";
     coin.opportunity_score = 0;
     return done();
   }
 
-  const liveSpread = wsSpreadPct(sym) ?? ctx.spreads.get(sym) ?? coin.spread_pct ?? null;
-  if (liveSpread !== null) coin.spread_pct = Math.round(liveSpread * 10000) / 10000;
+  // 15M: trend direction (EMA200 + EMA9/EMA15). Never trade against it.
+  const c15 = await closedCandles(sym, "15m", FETCH_LIMIT["15m"]);
+  if (c15.length < BARS_NEEDED["15m"] || hasGap(c15, _INTERVAL_MS["15m"])) return invalid("missing 15M candles", "data", 0.1);
+  const tr = trend15m(c15);
+  coin.price = tr.price;
+  coin.trend_15m = tr.bias;
+  coin.rsi_15m = round1(tr.rsi);
+  coin.atr_pct_15m = Math.round(tr.atrPct * 1000) / 1000;
+  if (tr.bias === "NEUTRAL") return invalid(tr.reason || "15M trend not aligned", "trend_15m", 0.2);
+  const dir: Dir = tr.bias;
+  coin.setup_bias = dir;
 
-  const state = await warmupSymbolScalpState(sym, S, liveSpread);
-  if (!state) {
-    return invalid("missing or gapped klines", "data", 0.1);
+  const frPct = (ctx.funding.get(sym) ?? coin.funding_rate_pct / 100) * 100;
+  coin.funding_rate_pct = Math.round(frPct * 10000) / 10000;
+  if ((dir === "LONG" && frPct > S.max_funding_rate_pct) || (dir === "SHORT" && frPct < -S.max_funding_rate_pct)) {
+    return invalid(`funding crowded (${frPct.toFixed(3)}%)`, "funding", 0.25);
+  }
+  if (tr.atrPct < S.min_atr_pct_15m || tr.atrPct > S.max_atr_pct_15m) {
+    return invalid(`15m volatility unsuitable (ATR ${tr.atrPct.toFixed(2)}%)`, "volatility", 0.25);
   }
 
-  const cfg = scalpConfigFromSettings(S);
-  const ev = evaluateScalpSignal(state, cfg, {
-    spreadPct: liveSpread,
-    nowMs: nowMs(),
-    liquidityScore: coin.discovery_score,
-  });
+  // 5M: pullback into the EMA 9/15 zone -> rejection pattern -> break of structure on a CLOSED candle
+  const c5 = await closedCandles(sym, "5m", FETCH_LIMIT["5m"]);
+  if (c5.length < BARS_NEEDED["5m"] || hasGap(c5, _INTERVAL_MS["5m"])) return invalid("missing 5M candles", "data", 0.1);
+  const st = detectSetup5m(c5, dir, S);
+  coin.price = st.price;
+  coin.volume_ratio = Math.round(st.volRatio * 100) / 100;
+  coin.setup_type = st.pattern ?? "PULLBACK";
+  coin.entry_level = round8(st.breakLevel ?? st.zoneLevel);
+  coin.proximity_pct = Math.round(st.proxPct * 1000) / 1000;
+  coin.sl_est = null;
+  coin.tp_est = null;
+  coin.opportunity_score = rankScore(coin, tr.strength, st);
+  const pat = st.pattern ? PATTERN_LABEL[st.pattern] : "";
+  const brk = st.breakLevel !== undefined ? fmtPx(st.breakLevel) : "";
+  const side = dir === "LONG" ? "above" : "below";
 
-  coin.price = ev.entry || coin.price;
-  coin.vwap = round8(ev.vwap);
-  coin.ema_fast = round8(ev.emaFast);
-  coin.ema_slow = round8(ev.emaSlow);
-  coin.rsi_scalp = ev.rsi;
-  coin.rsi_15m = ev.rsi;
-  coin.atr_pct_15m = Math.round(ev.atrPct * 1000) / 1000;
-  coin.volume_ratio = ev.volumeRatio;
-  coin.whipsaw_crosses = ev.whipsawCrosses;
-  coin.filter_status = ev.filterStatus;
-  coin.setup_bias = ev.direction;
-  coin.trend_15m = ev.direction;
-  coin.setup_type = "EMA_VWAP_RSI";
-  coin.entry_level = ev.ok && ev.entry > 0 ? round8(ev.entry) : null;
-  coin.sl_est = ev.sl;
-  coin.tp_est = ev.tp;
-  coin.proximity_pct = ev.vwap > 0 && ev.entry > 0 ? Math.round((Math.abs(ev.entry - ev.vwap) / ev.entry) * 100000) / 1000 : null;
-  coin.opportunity_score = scalpRankScore(coin, ev);
-
-  if (S.market_type === "futures" && (ev.direction === "LONG" || ev.direction === "SHORT")) {
-    const frPct = (ctx.funding.get(sym) ?? coin.funding_rate_pct / 100) * 100;
-    coin.funding_rate_pct = Math.round(frPct * 10000) / 10000;
-    if ((ev.direction === "LONG" && frPct > S.max_funding_rate_pct) || (ev.direction === "SHORT" && frPct < -S.max_funding_rate_pct)) {
-      return invalid(`funding crowded (${frPct.toFixed(3)}%)`, "funding", 0.25);
-    }
-  }
-  if (ev.atrPct < S.min_atr_pct_15m || ev.atrPct > S.max_atr_pct_15m) {
-    return invalid(`volatility unsuitable (ATR ${ev.atrPct.toFixed(2)}%)`, "volatility", 0.25);
-  }
-
-  if (!ev.ok) {
-    switch (ev.filterStatus) {
-      case "SPREAD_TOO_HIGH":
-        count("spread");
-        coin.setup_state = "INVALID";
-        break;
-      case "COOLDOWN":
-        count("cooldown_or_open");
-        coin.setup_state = "COOLDOWN";
-        break;
-      case "WHIPSAW":
-        count("whipsaw");
+  if (!st.ok) {
+    switch (st.reason) {
+      case "structure_broken":
+        count("structure");
         coin.setup_state = "BUILDING";
+        coin.invalid_reason = "pullback closed through the EMA 9/15 zone; waiting for a new pullback";
         break;
-      case "NO_ALIGNMENT":
-        count("alignment");
+      case "no_pullback":
+        count("pullback");
         coin.setup_state = "BUILDING";
+        coin.invalid_reason = "waiting for pullback to 5M EMA 9/15";
         break;
-      case "RSI_FILTER":
-        count("rsi");
+      case "no_pattern":
+        count("confirm_5m");
         coin.setup_state = "APPROACHING";
+        coin.invalid_reason = "in EMA 9/15 zone; waiting for a rejection candle";
         break;
-      case "LOW_VOLUME":
+      case "no_break":
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} formed; waiting for a 5M close ${side} ${brk}`;
+        break;
+      case "volume":
         count("volume");
         coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break without volume`;
         break;
-      case "WEAK_CANDLE":
-        count("candle");
+      case "extended":
+        count("pullback");
         coin.setup_state = "APPROACHING";
-        break;
-      case "RR_OR_SL":
-      case "TP_BLOCKED":
-        count("rr_or_sl");
-        coin.setup_state = "APPROACHING";
-        break;
-      case "ENTRY_TOO_EXTENDED":
-        count("low_score");
-        coin.setup_state = "APPROACHING";
-        break;
-      case "NO_FOLLOW_THROUGH":
-        count("candle");
-        coin.setup_state = "APPROACHING";
-        break;
-      case "LOW_SCORE":
-        count("low_score");
-        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break too far from EMA9 (no chasing)`;
         break;
       default:
-        count("data");
-        coin.setup_state = "BUILDING";
+        count("confirm_5m");
+        coin.setup_state = "APPROACHING";
+        coin.invalid_reason = `${pat} break candle too weak`;
     }
-    coin.invalid_reason = ev.reason;
-    return done(null, ev.barTs);
+    return done(null, st.barTs);
   }
 
   coin.setup_state = "APPROACHING";
   if (mode === "rank") {
-    coin.invalid_reason = `${ev.reason} · ready on next scan`;
-    return done(null, ev.barTs);
+    coin.invalid_reason = `${pat} confirmed on 5M close; signal on the next scan`;
+    return done(null, st.barTs);
   }
 
-  const key = scalpSignalKey(sym, ev.direction as Dir, ev.barTs);
+  const key = pullbackKey(sym, dir, st.start ?? 0);
   if (pullbackSeen(key)) {
     count("duplicate");
     coin.setup_state = "SIGNALED";
-    coin.invalid_reason = "this bar already produced a signal";
-    return done(null, ev.barTs);
+    coin.invalid_reason = "this pullback already produced a signal";
+    return done(null, st.barTs);
   }
 
-  const sig = buildScalpSignalRecord(sym, ev, S);
-  if (!sig) {
-    count("rr_or_sl");
-    coin.invalid_reason = "stop-loss/risk not acceptable";
-    return done(null, ev.barTs);
+  const built = buildSignal(sym, dir, st, { trend: tr, liquidity: coin.discovery_score }, S);
+  if (!built.sig) {
+    count(built.reason);
+    coin.invalid_reason = built.reason === "low_score" ? `score ${built.score} < ${S.min_score}` : "stop-loss/risk not acceptable";
+    return done(null, st.barTs);
   }
   coin.setup_state = "READY";
-  coin.opportunity_score = sig.score;
-  coin.entry_level = sig.entry;
-  coin.sl_est = sig.sl;
-  coin.tp_est = sig.tp;
-  coin.invalid_reason = ev.reason;
-  return done(sig, ev.barTs);
+  coin.opportunity_score = built.sig.score;
+  coin.entry_level = built.sig.entry;
+  coin.sl_est = built.sig.sl;
+  coin.tp_est = built.sig.tp;
+  return done(built.sig, st.barTs);
 }
 
 function _topN(S: Settings): number {
@@ -2593,7 +2653,7 @@ export async function reevaluatePool(force = false, rejected?: ScanFunnelStats["
     }
     if (!DISCOVERY_STATE.pool.length) return WATCHLIST_STATE.items;
 
-    const ctx: EvalCtx = { funding: await _fundingMap(), spreads: new Map(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
+    const ctx: EvalCtx = { funding: await _fundingMap(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
 
     const updatedPool: DiscoveryCoin[] = [];
     const batchSize = 5;
@@ -2735,8 +2795,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       await reevaluatePool(true, rejected);
     }
 
-    const scalpIvMs = _INTERVAL_MS[S.scalp_interval || "5m"] ?? 300_000;
-    const barTs = Math.floor(nowMs() / scalpIvMs) * scalpIvMs - scalpIvMs;
+    const barTs = _currentClosed5mBarTs();
     const isNew5mClose = barTs > WATCHLIST_STATE.last_5m_bar_ts;
 
     // Between 5M candle closes nothing new can be confirmed
@@ -2744,7 +2803,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       return DIAG.last_scan_stats;
     }
 
-    const ctx: EvalCtx = { funding: await _fundingMap(), spreads: new Map(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
+    const ctx: EvalCtx = { funding: await _fundingMap(), openSyms: new Set(openSignals().map((s) => s.symbol)) };
 
     // Stage 3: evaluate every coin in the discovered pool on each closed 5M bar.
     // The 30-item watchlist is a display/priority shortlist, never a hard scan boundary.
@@ -2843,12 +2902,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
       addSignal(cand);
       ctx.openSyms.add(cand.symbol);
       added += 1;
-      const stRef = SCALP_STATES.get(cand.symbol);
-      if (stRef) {
-        stRef.lastSignalTs = nowMs();
-        stRef.lastSignalDir = cand.direction;
-      }
-      log.info(`[SIGNAL] ${cand.symbol} ${cand.direction} ${cand.setup} @ ${cand.entry} SL ${cand.sl} TP ${cand.tp} Score ${cand.score} (${cand.reason || ""})`);
+      log.info(`[SIGNAL] ${cand.symbol} ${cand.direction} ${cand.setup} @ ${cand.entry} SL ${cand.sl} TP ${cand.tp} Score ${cand.score}`);
 
       const wIdx = WATCHLIST_STATE.items.findIndex((w) => w.symbol === cand.symbol);
       if (wIdx >= 0) {
@@ -2857,7 +2911,7 @@ export async function scanOnce(forceMonitor = false): Promise<ScanFunnelStats | 
           ts: nowMs(),
           price: cand.entry,
           score: cand.score,
-          setup_type: "EMA_VWAP_RSI",
+          setup_type: "PULLBACK",
           setup_state: "SIGNALED",
           note: `Signal opened (${cand.direction})`,
         });
@@ -3749,10 +3803,6 @@ export function getStatus() {
   return {
     build: BUILD,
     strategy: STRATEGY.id,
-    market_type: S.market_type,
-    scalp_interval: S.scalp_interval,
-    ws_connected: WS.connected,
-    ws_book_tickers: WS.bookTickers.size,
     scanning: RT.scanning,
     scanning_now: _scanRunning,
     scan_interval_s: S.scan_interval_s,
@@ -3839,12 +3889,9 @@ export async function getSignalChart(sigId: string) {
   if (Math.floor((end - start) / ms) > 240) {
     start = end - 240 * ms;
   }
-  const mkt = getMarketClient();
-  const iv = sig.interval || getSettings().scalp_interval || "5m";
-  const kPath = mkt.marketType === "spot" ? "/api/v3/klines" : "/fapi/v1/klines";
-  const raw = await mkt.request<any[]>("GET", kPath, {
+  const raw = await MARKET.request<any[]>("GET", "/fapi/v1/klines", {
     symbol: sig.symbol,
-    interval: iv,
+    interval: "5m",
     startTime: start,
     endTime: end,
     limit: 250,
@@ -3880,9 +3927,7 @@ export async function getBtc() {
   }
   try {
     const wsT = wsTickersFresh() ? WS.tickers.get("BTCUSDT") : null;
-    const mkt = getMarketClient();
-    const tPath = mkt.marketType === "spot" ? "/api/v3/ticker/24hr" : "/fapi/v1/ticker/24hr";
-    const t = wsT ?? (await mkt.request<any>("GET", tPath, { symbol: "BTCUSDT" }));
+    const t = wsT ?? (await MARKET.request<any>("GET", "/fapi/v1/ticker/24hr", { symbol: "BTCUSDT" }));
     const price = Number(t.lastPrice);
     const high = Number(t.highPrice);
     const low = Number(t.lowPrice);
@@ -4034,7 +4079,7 @@ export async function runFullDiagnostics(liveProbe = false) {
     name: "Scanner & Strategy Config",
     ok: cfgOk,
     detail: cfgOk
-      ? `${STRATEGY.label} (${S.market_type.toUpperCase()} ${S.scalp_interval}) · EMA ${S.ema_fast}/${S.ema_slow} + VWAP/RSI(${S.rsi_period}) · score>=${S.min_score} · R:R>=${S.min_rr}`
+      ? `${STRATEGY.label} · 15M→5M · score>=${S.min_score} · R:R>=${S.min_rr} · pool ${S.discovery_pool_size} → shortlist ${S.priority_watchlist_size}`
       : "Invalid strategy configuration (check min R:R, score and pool/shortlist sizes)",
   });
 
