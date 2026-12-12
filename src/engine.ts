@@ -2,6 +2,15 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  activityStats,
+  classifyZone,
+  computeLiquidityMap,
+  isSleeping,
+  type LiqMap,
+  type LiqParams,
+  type LiqZoneInfo,
+} from "./liquidity.js";
 
 export const EVENTS = new EventEmitter();
 EVENTS.setMaxListeners(100);
@@ -110,6 +119,8 @@ export interface ScanFunnelStats {
     duplicate: number;
     data: number;
     error: number;
+    sleeping: number;
+    no_liquidity: number;
   };
 }
 
@@ -117,6 +128,7 @@ export function newRejected(): ScanFunnelStats["rejected"] {
   return {
     cooldown_or_open: 0, trend_15m: 0, volatility: 0, funding: 0, structure: 0,
     pullback: 0, confirm_5m: 0, volume: 0, rr_or_sl: 0, low_score: 0, duplicate: 0, data: 0, error: 0,
+    sleeping: 0, no_liquidity: 0,
   };
 }
 
@@ -164,7 +176,7 @@ export function recordDiagnostic(
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
-export const SETTINGS_VER = 11;
+export const SETTINGS_VER = 12;
 
 export interface Settings {
   settings_ver: number;
@@ -196,6 +208,15 @@ export interface Settings {
   volume_mult_min: number;
   pullback_lookback: number;
   pullback_tol_atr: number;
+
+  // Liquidity zones: only coins that are ACTIVE and near / just off a liquidity cluster
+  liq_filter_enabled: boolean;
+  liq_require_alignment: boolean;
+  liq_max_distance_pct: number;
+  liq_min_strength: number;
+  liq_sweep_bars: number;
+  min_activity_ratio: number;
+  min_move_1h_pct: number;
 
   // Auto-trade
   auto_trade_enabled: boolean;
@@ -241,6 +262,14 @@ export const DEFAULTS: Settings = {
   volume_mult_min: 1.0,
   pullback_lookback: 6,
   pullback_tol_atr: 0.25,
+
+  liq_filter_enabled: true,
+  liq_require_alignment: true,
+  liq_max_distance_pct: 1.5,
+  liq_min_strength: 0.35,
+  liq_sweep_bars: 8,
+  min_activity_ratio: 0.8,
+  min_move_1h_pct: 0.4,
 
   auto_trade_enabled: false,
   users_auto_trade_enabled: true,
@@ -340,6 +369,11 @@ const _VALIDATORS: Record<string, ["int" | "float", number, number]> = {
   volume_mult_min: ["float", 0, 10],
   pullback_lookback: ["int", 2, 12],
   pullback_tol_atr: ["float", 0.05, 2],
+  liq_max_distance_pct: ["float", 0.1, 10],
+  liq_min_strength: ["float", 0.05, 1],
+  liq_sweep_bars: ["int", 2, 32],
+  min_activity_ratio: ["float", 0, 5],
+  min_move_1h_pct: ["float", 0, 10],
   leverage: ["int", 1, 50],
   risk_usdt: ["float", 1, 100_000],
   margin_usdt: ["float", 1, 1_000_000],
@@ -356,6 +390,8 @@ const _BOOL_KEYS = new Set([
   "enable_altcoin",
   "enable_meme",
   "enable_ai",
+  "liq_filter_enabled",
+  "liq_require_alignment",
   "sizing_by_margin",
   "trigger_on_last_price",
 ]);
@@ -654,6 +690,11 @@ export class BinanceFuturesClient {
     return this.request<any[]>("GET", "/fapi/v1/klines", { symbol, interval, limit });
   }
 
+  /** 15M open-interest history (public, mainnet only). Used to estimate the liquidation map. */
+  openInterestHist(symbol: string, period = "15m", limit = 200) {
+    return this.request<any[]>("GET", "/futures/data/openInterestHist", { symbol, period, limit }, { retries: 1 });
+  }
+
   ticker24hr(symbol?: string) {
     return this.request<any>("GET", "/fapi/v1/ticker/24hr", symbol ? { symbol } : {});
   }
@@ -777,6 +818,8 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  quoteVolume?: number; // quote (USDT) volume of the candle
+  takerBuyQuote?: number; // quote volume bought by takers (aggressive buyers)
 }
 
 const _UNIVERSE_CACHE = { ts: 0, symbols: new Set<string>() };
@@ -847,6 +890,8 @@ export async function fetchKlines(symbol: string, interval: string, limit = 150)
     low: Number(row[3]),
     close: Number(row[4]),
     volume: Number(row[5]),
+    quoteVolume: Number(row[7]),
+    takerBuyQuote: Number(row[10]),
   }));
   _KLINE_CACHE.set(key, { ts: nowSec, candles });
   return candles.slice(-limit);
@@ -926,6 +971,8 @@ function _wsOnKline(k: any): void {
     low: Number(k.l),
     close: Number(k.c),
     volume: Number(k.v),
+    quoteVolume: Number(k.q),
+    takerBuyQuote: Number(k.Q),
   };
   if (iv === "1m") {
     let m = WS.m1.get(sym);
@@ -1536,6 +1583,8 @@ export interface SignalRecord {
   atr_pct_15m: number;
   trend_15m?: string;
   pullback_key?: string;
+  liq_zone?: string; // NEAR_UP | NEAR_DOWN | SWEPT_LONGS | SWEPT_SHORTS
+  liq_level?: number;
   status: string;
   created_ts: number;
   closed_ts: number | null;
@@ -1573,6 +1622,7 @@ export function pullbackKey(symbol: string, dir: Dir, start: number): string {
 export interface SignalContext {
   trend: TrendResult;
   liquidity: number; // discovery score 0..100
+  liq?: LiqZoneInfo | null; // liquidity-zone context (replaces the discovery score in the 5-point liquidity component)
 }
 
 /**
@@ -1598,7 +1648,7 @@ export function scoreSetup(dir: Dir, st: Setup5mResult, ctx: SignalContext, risk
     15 * candleQ +
     10 * volQ +
     5 * rsiQ +
-    5 * clamp01(ctx.liquidity / 100) +
+    5 * clamp01(ctx.liq && ctx.liq.zone !== "NONE" ? ctx.liq.quality : ctx.liquidity / 100) +
     5 * stopQ;
   return round1(score);
 }
@@ -1640,6 +1690,8 @@ export function buildSignal(symbol: string, dir: Dir, st: Setup5mResult, ctx: Si
       atr_pct_15m: Math.round(ctx.trend.atrPct * 1000) / 1000,
       trend_15m: ctx.trend.bias,
       pullback_key: pullbackKey(symbol, dir, st.start ?? 0),
+      liq_zone: ctx.liq && ctx.liq.zone !== "NONE" ? ctx.liq.zone : undefined,
+      liq_level: ctx.liq && ctx.liq.level !== null ? round8(ctx.liq.level) : undefined,
       status: "OPEN",
       created_ts: nowMs(),
       closed_ts: null,
@@ -1693,6 +1745,11 @@ export interface DiscoveryCoin {
   atr_pct_15m: number | null;
   volume_ratio: number | null;
   invalid_reason?: string;
+  liq_zone?: string;
+  liq_level?: number | null;
+  liq_dist_pct?: number | null;
+  liq_strength?: number | null;
+  activity_ratio?: number | null;
   last_eval_ts: number;
 }
 
@@ -1732,6 +1789,11 @@ export interface PriorityWatchlistEntry extends WatchlistRow {
   volume_ratio: number | null;
   funding_rate_pct: number;
   invalid_reason?: string;
+  liq_zone?: string;
+  liq_level?: number | null;
+  liq_dist_pct?: number | null;
+  liq_strength?: number | null;
+  activity_ratio?: number | null;
   added_ts: number;
   last_checked_ts: number;
   last_bar_ts: number;
@@ -1879,6 +1941,11 @@ function _toPriorityEntry(
     volume_ratio: coin.volume_ratio,
     funding_rate_pct: coin.funding_rate_pct,
     invalid_reason: coin.invalid_reason,
+    liq_zone: coin.liq_zone,
+    liq_level: coin.liq_level,
+    liq_dist_pct: coin.liq_dist_pct,
+    liq_strength: coin.liq_strength,
+    activity_ratio: coin.activity_ratio,
     added_ts: prev?.added_ts ?? now,
     last_checked_ts: now,
     last_bar_ts: barTs || prev?.last_bar_ts || 0,
@@ -2436,12 +2503,17 @@ function _entryToCoin(item: PriorityWatchlistEntry): DiscoveryCoin {
     rsi_15m: item.rsi_15m,
     atr_pct_15m: item.atr_pct_15m,
     volume_ratio: item.volume_ratio,
+    liq_zone: item.liq_zone,
+    liq_level: item.liq_level,
+    liq_dist_pct: item.liq_dist_pct,
+    liq_strength: item.liq_strength,
+    activity_ratio: item.activity_ratio,
     last_eval_ts: item.last_checked_ts,
   };
 }
 
-/** Ranking score 0..100: 15M trend 35 + closeness to the 5M EMA 9/15 zone 35 + market activity 15 + discovery/liquidity 15. */
-function rankScore(coin: DiscoveryCoin, trendStrength: number, st: Setup5mResult): number {
+/** Ranking score 0..100: 15M trend 35 + closeness to the 5M EMA 9/15 zone 35 + market activity 15 + liquidity-zone (or discovery) 15. */
+function rankScore(coin: DiscoveryCoin, trendStrength: number, st: Setup5mResult, liq?: LiqZoneInfo | null): number {
   const trend = clamp01(trendStrength) * 35;
   const prox = st.stage === "pattern" || st.stage === "confirmed"
     ? 35
@@ -2449,7 +2521,8 @@ function rankScore(coin: DiscoveryCoin, trendStrength: number, st: Setup5mResult
       ? 30
       : 35 * Math.max(0, 1 - st.distAtr / 4);
   const activity = Math.min(15, Math.abs(coin.change_pct) / 8 * 15);
-  const discovery = Math.min(15, coin.discovery_score * 0.15);
+  // liquidity-zone quality replaces the generic discovery score when a zone was found
+  const discovery = liq && liq.zone !== "NONE" ? 15 * liq.quality : Math.min(15, coin.discovery_score * 0.15);
   return Math.round(Math.min(100, trend + prox + activity + discovery) * 10) / 10;
 }
 
@@ -2460,6 +2533,52 @@ const PATTERN_LABEL: Record<EntryPattern, string> = {
   INSIDE_BAR: "inside bar",
   MOMENTUM: "momentum candle",
 };
+
+// ---------------------------------------------------------------------------
+// Liquidity zones: estimated liquidation map per coin (cached; OI history is the only extra request)
+// ---------------------------------------------------------------------------
+const _OI_TTL_MS = 10 * 60_000;
+const _OI_CACHE = new Map<string, { ts: number; pts: Array<{ ts: number; usd: number }> }>();
+const _LIQ_CACHE = new Map<string, { bar: number; key: string; map: LiqMap | null }>();
+
+function liqParams(S: Settings): LiqParams {
+  return {
+    maxDistPct: Number(S.liq_max_distance_pct) || 1.5,
+    minStrength: Number(S.liq_min_strength) || 0.35,
+    sweepBars: Math.max(2, Math.trunc(Number(S.liq_sweep_bars) || 8)),
+  };
+}
+
+async function _oiHistory(symbol: string): Promise<Array<{ ts: number; usd: number }>> {
+  const hit = _OI_CACHE.get(symbol);
+  if (hit && nowMs() - hit.ts < _OI_TTL_MS) return hit.pts;
+  try {
+    const rows = await MARKET.openInterestHist(symbol, "15m", 200);
+    const pts = (Array.isArray(rows) ? rows : [])
+      .map((r) => ({ ts: Number(r.timestamp), usd: Number(r.sumOpenInterestValue) }))
+      .filter((r) => Number.isFinite(r.ts) && Number.isFinite(r.usd) && r.usd > 0);
+    _OI_CACHE.set(symbol, { ts: nowMs(), pts });
+    return pts;
+  } catch (e) {
+    log.debug("[LIQ] OI history failed", symbol, e instanceof Error ? e.message : e);
+    // keep scanning with the volume proxy; retry the OI request after a minute
+    const pts = hit?.pts ?? [];
+    _OI_CACHE.set(symbol, { ts: nowMs() - _OI_TTL_MS + 60_000, pts });
+    return pts;
+  }
+}
+
+async function liquidityMapFor(symbol: string, c15: Candle[], S: Settings): Promise<LiqMap | null> {
+  const last = c15[c15.length - 1];
+  const p = liqParams(S);
+  const key = `${p.sweepBars}:${p.minStrength}`;
+  const cached = _LIQ_CACHE.get(symbol);
+  if (cached && cached.bar === last.time && cached.key === key) return cached.map;
+  const oi = await _oiHistory(symbol);
+  const map = computeLiquidityMap(c15.slice(-200), oi, p);
+  _LIQ_CACHE.set(symbol, { bar: last.time, key, map });
+  return map;
+}
 
 /**
  * mode "rank": 15M trend + 5M pullback state (used to rank the pool every few minutes, never signals)
@@ -2473,7 +2592,16 @@ export async function evaluateCoin(
   rejected?: ScanFunnelStats["rejected"]
 ): Promise<EvalOutcome> {
   const sym = base.symbol;
-  const coin: DiscoveryCoin = { ...base, last_eval_ts: nowMs(), invalid_reason: undefined };
+  const coin: DiscoveryCoin = {
+    ...base,
+    last_eval_ts: nowMs(),
+    invalid_reason: undefined,
+    liq_zone: undefined,
+    liq_level: null,
+    liq_dist_pct: null,
+    liq_strength: null,
+    activity_ratio: null,
+  };
   const count = (k: keyof ScanFunnelStats["rejected"]) => {
     if (rejected) rejected[k] += 1;
   };
@@ -2520,6 +2648,28 @@ export async function evaluateCoin(
     return invalid(`15m volatility unsuitable (ATR ${tr.atrPct.toFixed(2)}%)`, "volatility", 0.25);
   }
 
+  // Activity: skip sleeping coins (no recent volume / no recent movement)
+  const act = activityStats(c15);
+  coin.activity_ratio = Math.round(act.volRatio * 100) / 100;
+  if (isSleeping(act, S.min_activity_ratio, S.min_move_1h_pct)) {
+    return invalid(`sleeping coin (volume x${act.volRatio.toFixed(2)}, 1h move ${act.move1hPct.toFixed(2)}%)`, "sleeping", 0.05);
+  }
+
+  // Liquidity: only coins near a liquidation cluster, or that just took one and moved back
+  let liq: LiqZoneInfo | null = null;
+  if (S.liq_filter_enabled) {
+    const map = await liquidityMapFor(sym, c15, S);
+    if (!map) return invalid("liquidity map unavailable", "data", 0.1);
+    liq = classifyZone(map, dir, liqParams(S), Boolean(S.liq_require_alignment));
+    if (liq.zone === "NONE") {
+      return invalid(`no liquidity zone near price (${dir === "LONG" ? "short" : "long"} side)`, "no_liquidity", 0.2);
+    }
+    coin.liq_zone = liq.zone;
+    coin.liq_level = liq.level !== null ? round8(liq.level) : null;
+    coin.liq_dist_pct = liq.distPct !== null ? Math.round(liq.distPct * 1000) / 1000 : null;
+    coin.liq_strength = Math.round(liq.strength * 100) / 100;
+  }
+
   // 5M: pullback into the EMA 9/15 zone -> rejection pattern -> break of structure on a CLOSED candle
   const c5 = await closedCandles(sym, "5m", FETCH_LIMIT["5m"]);
   if (c5.length < BARS_NEEDED["5m"] || hasGap(c5, _INTERVAL_MS["5m"])) return invalid("missing 5M candles", "data", 0.1);
@@ -2531,7 +2681,7 @@ export async function evaluateCoin(
   coin.proximity_pct = Math.round(st.proxPct * 1000) / 1000;
   coin.sl_est = null;
   coin.tp_est = null;
-  coin.opportunity_score = rankScore(coin, tr.strength, st);
+  coin.opportunity_score = rankScore(coin, tr.strength, st, liq);
   const pat = st.pattern ? PATTERN_LABEL[st.pattern] : "";
   const brk = st.breakLevel !== undefined ? fmtPx(st.breakLevel) : "";
   const side = dir === "LONG" ? "above" : "below";
@@ -2590,7 +2740,7 @@ export async function evaluateCoin(
     return done(null, st.barTs);
   }
 
-  const built = buildSignal(sym, dir, st, { trend: tr, liquidity: coin.discovery_score }, S);
+  const built = buildSignal(sym, dir, st, { trend: tr, liquidity: coin.discovery_score, liq }, S);
   if (!built.sig) {
     count(built.reason);
     coin.invalid_reason = built.reason === "low_score" ? `score ${built.score} < ${S.min_score}` : "stop-loss/risk not acceptable";
