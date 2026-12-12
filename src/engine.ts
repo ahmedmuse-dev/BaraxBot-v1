@@ -717,7 +717,7 @@ interface WsLike {
   onerror: ((ev: unknown) => void) | null;
 }
 
-const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/stream";
+const WS_URL = process.env.BINANCE_WS_URL || "wss://fstream.binance.com/market/stream";
 const WS_FRESH_MS = 5_000;
 const WS_KLINE_KEEP = 500;
 
@@ -1411,19 +1411,47 @@ export function nyOffsetParam(ts: number): string {
   const abs = Math.abs(offsetMin);
   return `${sign}${String(Math.floor(abs / 60)).padStart(2,"0")}:${String(abs % 60).padStart(2,"0")}`;
 }
+const _HOUR_MS = 3_600_000;
 const _NY_RANGE_CACHE = new Map<string, { ts: number; candle: Candle | null; atr: number }>();
+
+/** Group 1h candles into complete 4h candles aligned to `anchor` (New York midnight in UTC ms). */
+export function buildAnchored4h(hourly: Candle[], anchor: number): Candle[] {
+  const span = 4 * _HOUR_MS;
+  const buckets = new Map<number, Candle[]>();
+  for (const c of hourly) {
+    const start = anchor + Math.floor((c.time - anchor) / span) * span;
+    const list = buckets.get(start);
+    if (list) list.push(c);
+    else buckets.set(start, [c]);
+  }
+  return [...buckets.entries()]
+    .filter(([, list]) => list.length === 4)
+    .sort((a, b) => a[0] - b[0])
+    .map(([time, list]) => ({
+      time,
+      open: list[0].open,
+      high: Math.max(...list.map((c) => c.high)),
+      low: Math.min(...list.map((c) => c.low)),
+      close: list[3].close,
+      volume: list.reduce((sum, c) => sum + c.volume, 0),
+    }));
+}
+
+// Futures klines have no timeZone parameter (4h candles are always UTC aligned),
+// so the New York range is built from 1h candles.
 async function fetchNyRange(symbol: string, rangeStart: number): Promise<{ candle: Candle | null; atr: number }> {
   const key = `${symbol}:${rangeStart}`;
   const cached = _NY_RANGE_CACHE.get(key);
-  if (cached && Date.now() - cached.ts < 600_000) return { candle: cached.candle, atr: cached.atr };
-  const raw = await MARKET.request<any[]>("GET", "/fapi/v1/klines", {
-    symbol, interval: "4h", timeZone: nyOffsetParam(rangeStart), limit: 24,
-  });
-  const candles: Candle[] = raw.map((r: any[]) => ({ time: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]) }));
+  // A closed range never changes; only a missing one is retried
+  if (cached && (cached.candle || Date.now() - cached.ts < 600_000)) return { candle: cached.candle, atr: cached.atr };
+  // limit 99 keeps the request weight at 1 and still covers ATR(14) on 4h
+  const raw = await MARKET.request<any[]>("GET", "/fapi/v1/klines", { symbol, interval: "1h", limit: 99 });
+  const hourly: Candle[] = raw.map((r: any[]) => ({ time: Number(r[0]), open: Number(r[1]), high: Number(r[2]), low: Number(r[3]), close: Number(r[4]), volume: Number(r[5]) }));
+  const candles = buildAnchored4h(hourly, rangeStart);
   const candle = candles.find((c) => c.time === rangeStart) || null;
   const atr = candleAtr(candles.filter((c) => c.time < rangeStart), 14);
   _NY_RANGE_CACHE.set(key, { ts: Date.now(), candle, atr });
-  if (_NY_RANGE_CACHE.size > 5000) for (const [k,v] of _NY_RANGE_CACHE) if (Date.now()-v.ts > 3_600_000) _NY_RANGE_CACHE.delete(k);
+  if (_NY_RANGE_CACHE.size > 1500) for (const k of _NY_RANGE_CACHE.keys()) if (!k.endsWith(`:${rangeStart}`)) _NY_RANGE_CACHE.delete(k);
   return { candle, atr };
 }
 export function candleAtr(c: Candle[], period = 14): number {
