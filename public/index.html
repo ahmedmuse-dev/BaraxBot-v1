@@ -337,7 +337,7 @@
 
 <header>
   <div class="logo"><svg class="i"><use href="#i-zap"/></svg></div>
-  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures · EMA 9/15/200 scanner</div></div>
+  <div><h1>BaraxBot</h1><div class="sub" id="subtitle">Binance Futures · NYC 4H Range → 5M Entry</div></div>
 </header>
 <div class="chips" id="chips"></div>
 <main id="main"><div class="skel"></div><div class="skel"></div></main>
@@ -556,7 +556,7 @@ function updateCountdown() {
   const s = STATE.status;
   if (!s) return;
   const cd = scanCountdownText(s);
-  $('#subtitle').textContent = cd || 'Binance Futures · EMA 9/15/200 scanner';
+  $('#subtitle').textContent = cd || 'Binance Futures · NYC 4H Range → 5M Entry';
 }
 
 function renderHeader() {
@@ -681,8 +681,7 @@ function sigCard(s) {
       : `<span class="pill mute">${esc(s.status)}</span>`)
     : `<span class="pill ${livePnl ? (s.live_pnl_pct >= 0 ? 'tp' : 'sl') : 'open'}">${livePnl ? 'OPEN ' + livePnl : 'OPEN'}</span>`;
   const tag = s.exec_error ? `<span class="tg warn">PAPER</span>` : (s.auto_trade ? `<span class="tg">AUTO</span>` : '');
-  const setup = 'Pullback';
-  const scoreVal = Math.max(0, Math.min(100, Number(s.score) || 0));
+  const setup = 'NYC 4H Range Rejection';
   const execErr = s.exec_error ? `<div class="sig-err" onclick="this.classList.toggle('open')">${esc(s.exec_error)}</div>` : '';
   const E = Number(s.entry), SL = Number(s.sl), TP = Number(s.tp);
   const okL = [E, SL, TP].every(v => isFinite(v) && v > 0) && SL !== TP;
@@ -694,7 +693,7 @@ function sigCard(s) {
   const now = !closed && hasCur ? `<div class="now">Now ${price(cur)}</div>` : '';
   return `<div class="sig cp">
     <div class="sig-h"><div class="nm"><span class="sy">${esc(sym(s.symbol))}</span><span class="pill ${long?'long':'short'}">${ic(long?'aup':'adown','sm')}${esc(s.direction)}</span></div><div class="sig-r">${st}<div class="dl" data-dl="${esc(s.id)}" title="Download entry chart">${ic('dl')}</div></div></div>
-    <div class="sg-b"><span class="l">${esc(setup)}${tag ? ' · ' + tag : ''} · ${ago(s.created_ts)}</span><span class="r">Signal score <b>${scoreVal.toFixed(0)}</b></span></div>
+    <div class="sg-b"><span class="l">${esc(setup)}${tag ? ' · ' + tag : ''} · ${ago(s.created_ts)}</span><span class="r">Risk / Reward <b>1:${Number(s.rr||0).toFixed(2)}</b></span></div>
     <div class="sg-lv"><div class="s"><span>Stop</span><b>${price(s.sl)}</b></div>
       <div class="e"><span>Entry</span><b>${price(s.entry)}</b></div>
       <div class="t"><span>Target</span><b>${price(s.tp)}</b></div></div>
@@ -710,8 +709,8 @@ function renderSignals() {
 
 /* watchlist: shell is rendered once so the search box keeps focus while prices refresh */
 function renderWatchlistShell() {
-  const cats = ['All','Major','Altcoin','Meme','AI'];
-  return `<div class="card"><div class="card-h"><span class="ic">${ic('eye')}</span>Priority Watchlist<span class="right" id="wlCount"></span></div>
+  const cats = ['All','READY','APPROACHING','BUILDING'];
+  return `<div class="card"><div class="card-h"><span class="ic">${ic('eye')}</span>NYC Range Watchlist<span class="right" id="wlCount"></span></div>
     <div class="search">${ic('search')}<input id="wlQ" placeholder="Search coin…" value="${esc(WL_Q)}" autocomplete="off"></div>
     <div class="filters">${cats.map(c=>`<div class="f ${c===WL_CAT?'on':''}" data-cat="${c}">${c}</div>`).join('')}</div>
     <div id="wlList"></div></div>`;
@@ -724,7 +723,6 @@ function wireWatchlist() {
     updateWatchlist();
   }));
 }
-const SETUP_LABEL = { PULLBACK:'Pullback' };
 function updateWatchlist() {
   const list = $('#wlList'); if (!list) return;
   const entryAway = w => {
@@ -733,13 +731,12 @@ function updateWatchlist() {
     return ok ? Math.abs(e - lp) / lp * 100 : Infinity;
   };
   const rows = STATE.watchlist
-    .filter(w => (WL_CAT==='All' || (w.category||'Altcoin')===WL_CAT) && (!WL_Q || w.symbol.includes(WL_Q)))
+    .filter(w => (WL_CAT==='All' || w.setup_state===WL_CAT) && (!WL_Q || w.symbol.includes(WL_Q)))
     .map(w => ({ w, d: entryAway(w) }))
     .sort((a, b) => a.d - b.d || (Number(b.w.opportunity_score) || 0) - (Number(a.w.opportunity_score) || 0))
     .map(x => x.w);
-  const poolN = STATE.status && STATE.status.discovery_count ? ` · ${STATE.status.discovery_count} pool` : '';
-  $('#wlCount').textContent = rows.length + ' priority' + poolN;
-  if (!rows.length) { list.innerHTML = `<div class="empty">${ic('search')}${STATE.watchlist.length?'No coin matches.':'Watchlist is discovering top opportunities…'}</div>`; return; }
+  $('#wlCount').textContent = rows.length + ' range setups';
+  if (!rows.length) { list.innerHTML = `<div class="empty">${ic('search')}${STATE.watchlist.length?'No coin matches.':'Waiting for the NYC midnight 4H range to close…'}</div>`; return; }
   list.innerHTML = rows.map(w => {
     const bias = w.setup_bias && w.setup_bias !== 'NEUTRAL' ? w.setup_bias : ((w.change_pct>=0)?'LONG':'SHORT');
     const buy = bias === 'LONG';
@@ -748,11 +745,9 @@ function updateWatchlist() {
     const fl = okP ? flash('W'+w.symbol, lp) : '';
     const st = w.setup_state || 'BUILDING';
     const stCls = st === 'READY' || st === 'SIGNALED' ? 'tp' : st === 'APPROACHING' ? 'open' : st === 'BUILDING' ? 'warn' : 'mute';
-    const stateLabel = st === 'APPROACHING' ? 'WAITING 5M' : st;
+    const stateLabel = st === 'APPROACHING' ? 'NEAR RANGE EDGE' : st;
     const hasSetup = w.setup_type && w.setup_type !== 'NONE';
-    const setup = hasSetup ? 'Pullback' : '';
-    const score = hasSetup ? Math.max(0, Math.min(100, Number(w.opportunity_score) || 0)) : 0;
-    const scCls = score >= 80 ? 'hi' : score >= 60 ? 'mid' : 'lo';
+    const setup = hasSetup ? '4H RANGE' : '';
     const entry = Number(w.entry_level);
     const hasEntry = hasSetup && isFinite(entry) && entry > 0 && okP;
     const away = hasEntry ? Math.abs(entry - lp) / lp * 100 : null;
@@ -764,18 +759,16 @@ function updateWatchlist() {
     const radar = hasEntry
       ? `<div class="radar"><div class="rl"><span class="lft">Entry <b>${price(entry)}</b><em class="${near?'near':''}">· ${away.toFixed(2)}% away</em></span>${statePill}</div>
            <div class="rb"><i class="${st==='READY'||st==='SIGNALED'?'go':near?'near':''}" style="width:${prox}%"></i></div></div>`
-      : `<div class="wait"><span>${hasSetup ? 'Entry level pending' : (w.invalid_reason ? esc(w.invalid_reason) : 'Waiting for pullback to EMA 9/15')}</span>${statePill}</div>`;
-    const LIQ = {NEAR_UP:'Liq above', NEAR_DOWN:'Liq below', SWEPT_LONGS:'Longs swept', SWEPT_SHORTS:'Shorts swept'};
-    const liqTag = w.liq_zone && LIQ[w.liq_zone]
-      ? ` · <span class="setup">${esc(LIQ[w.liq_zone])}${isFinite(Number(w.liq_dist_pct)) ? ' ' + Number(w.liq_dist_pct).toFixed(2) + '%' : ''}</span>` : '';
-    const info = (hasSetup
-      ? `<span class="setup">${esc(setup)}</span> · <span class="sc">Score <b class="${scCls}">${score.toFixed(0)}</b></span>`
-      : `<span class="setup">${esc(w.category||'Altcoin')}</span> · Vol $${money(w.volume_usdt)}`) + liqTag;
+      : `<div class="wait"><span>${hasSetup ? 'Waiting for 5M rejection confirmation' : (w.invalid_reason ? esc(w.invalid_reason) : 'Waiting for price to reach NYC range edge')}</span>${statePill}</div>`;
+    const info = hasSetup
+      ? `<span class="setup">${esc(setup)}</span> · <span class="sc">Near edge <b>${Number(w.proximity_pct||0).toFixed(2)}%</b></span>`
+      : `<span class="setup">NYC 4H RANGE</span> · Vol $${money(w.volume_usdt)}`;
     return `<div class="wrow ${hasSetup ? (buy?'long':'short') : ''} ${hot?'hot':''}">
       <div class="w-h">
         <div class="nm"><b>${esc(sym(w.symbol))}</b>${hasSetup ? `<span class="pill ${buy?'long':'short'}">${ic(buy?'aup':'adown','sm')}${esc(bias)}</span>` : ''}</div>
         <div class="px"><b class="${fl}">$${price(lp)}</b></div></div>
       <div class="w-s"><span class="l">${info}</span><span class="r ${chg>=0?'pos':'neg'}">${pct(chg)} 24h</span></div>
+      <div class="w-s"><span class="l">4H High <b>${price(w.range_high||0)}</b> · Low <b>${price(w.range_low||0)}</b></span><span class="r">${Number(w.proximity_pct||0).toFixed(2)}% away</span></div>
       ${radar}
     </div>`;
   }).join('');
@@ -784,47 +777,27 @@ function updateWatchlist() {
 /* settings */
 const GROUPS = [
   ['shield','red','Bot control','', [
-    ['scan','Scanning'],
-    ['toggle','Users auto-trade','users_auto_trade_enabled'],
-    ['toggle','Require approval','require_approval']]],
-  ['act','cyan','Market scanner','', [
-    ['sub','Coin categories'],
-    ['toggle','Major','enable_major'],['toggle','Altcoins','enable_altcoin'],['toggle','Meme','enable_meme'],['toggle','AI','enable_ai'],
-    ['sub','Discovery & watchlist'],
-    ['float','Refresh universe (hrs)','discovery_interval_hours'],['int','Pool size','discovery_pool_size'],
-    ['int','Shortlist size','priority_watchlist_size'],['int','Re-evaluate (min)','reeval_interval_min'],
-    ['int','Opportunity expiry (min)','opportunity_ttl_min'],
-    ['sub','Liquidity filters'],
-    ['float','Min 24h volume','min_volume_usdt'],['float','Max spread %','max_spread_pct'],
-    ['sub','Liquidity zones'],
-    ['toggle','Only coins near liquidity','liq_filter_enabled'],['toggle','Zone must match direction','liq_require_alignment'],
-    ['float','Max distance to zone %','liq_max_distance_pct'],['float','Min zone strength (0-1)','liq_min_strength'],
-    ['int','Sweep look-back (15m bars)','liq_sweep_bars'],
-    ['sub','Skip sleeping coins'],
-    ['float','Min volume vs normal (×)','min_activity_ratio'],['float','Min 1h move %','min_move_1h_pct']]],
-  ['target','violet','Strategy · EMA 9/15/200','', [
-    ['sub','Signal quality'],
-    ['float','Min score','min_score'],['float','Min risk/reward','min_rr'],
-    ['int','Max active signals','max_active_signals'],['int','Cooldown (min)','cooldown_minutes'],
-    ['sub','5M pullback & entry'],
-    ['int','Pullback window','pullback_lookback'],['float','EMA 9/15 zone (× ATR)','pullback_tol_atr'],
-    ['float','Min volume × SMA20','volume_mult_min'],
-    ['sub','Market filters'],
-    ['float','Min 15m ATR %','min_atr_pct_15m'],['float','Max 15m ATR %','max_atr_pct_15m'],['float','Max funding rate %','max_funding_rate_pct'],
-    ['sub','Stop-loss'],
-    ['float','SL buffer (× ATR)','sl_atr_mult'],['float','Max stop %','max_sl_pct']]],
+    ['scan','Scanning'], ['toggle','Users auto-trade','users_auto_trade_enabled'], ['toggle','Require approval','require_approval']]],
+  ['target','violet','NYC 4H Range strategy','Range is built from the New York midnight 4-hour candle. Entries are confirmed on closed 5-minute candles.', [
+    ['sub','Range definition · New York time'], ['readonly','Range timeframe','range_timeframe'], ['readonly','Range timezone','range_timezone'],
+    ['sub','Range quality'], ['float','Minimum range size %','min_range_pct'], ['float','Maximum range size %','max_range_pct'],
+    ['float','Minimum range / ATR','min_range_atr_ratio'], ['float','Maximum range / ATR','max_range_atr_ratio'],
+    ['sub','Entry detection · 5M'], ['float','Range-edge proximity %','range_proximity_pct'],
+    ['float','Rejection wick / body ratio','rejection_wick_ratio'], ['float','Minimum candle body %','min_rejection_body_pct'], ['float','Maximum entry chase %','max_entry_chase_pct'],
+    ['sub','Risk management'], ['float','Stop buffer × 5M ATR','sl_buffer_atr'], ['float','Minimum risk/reward','min_rr'],
+    ['float','Maximum stop distance %','max_sl_pct'], ['int','Signal cooldown (min)','cooldown_minutes'],
+    ['int','Maximum active signals','max_active_signals']]],
+  ['act','cyan','All-market scanner','No fixed 100-coin pool and no fixed 30-coin shortlist.', [
+    ['sub','Market eligibility'], ['float','Minimum 24H quote volume (USDT)','min_volume_usdt'], ['float','Maximum spread %','max_spread_pct'],
+    ['sub','Live scanning'], ['int','Scan interval (seconds)','scan_interval_s'], ['int','Maximum watchlist rows','max_watchlist_items'],
+    ['int','5M candidate checks per cycle','max_5m_candidates_per_cycle']]],
   ['bolt2','amber','Risk & auto-trade','', [
-    ['sub','Position sizing'],
-    ['int','Leverage','leverage'],['toggle','Fixed margin sizing','sizing_by_margin'],
-    ['float','Margin per trade','margin_usdt'],['float','Risk per trade','risk_usdt'],
-    ['sub','Limits'],
-    ['int','Max open positions','max_open_positions'],['float','Daily loss limit','daily_loss_limit_usdt'],
-    ['sub','Execution'],
-    ['toggle','Auto-trade','auto_trade_enabled'],['toggle','Use testnet','testnet'],
-    ['toggle','SL/TP on last price','trigger_on_last_price'],
-    ['test','Binance connection']]],
-  ['x','red','Danger zone','', [
-    ['reset','Delete signals data']]],
+    ['sub','Position sizing'], ['int','Leverage','leverage'], ['toggle','Fixed margin sizing','sizing_by_margin'],
+    ['float','Margin per trade','margin_usdt'], ['float','Risk per trade','risk_usdt'],
+    ['sub','Limits'], ['int','Max open positions','max_open_positions'], ['float','Daily loss limit','daily_loss_limit_usdt'],
+    ['sub','Execution'], ['toggle','Auto-trade','auto_trade_enabled'], ['toggle','Use testnet','testnet'],
+    ['toggle','SL/TP on last price','trigger_on_last_price'], ['test','Binance connection']]],
+  ['x','red','Danger zone','', [['reset','Delete signals data']]],
 ];
 
 async function renderSettings(m) {
@@ -847,6 +820,7 @@ async function renderSettings(m) {
       if (type === 'sub') h += `<div class="set-sub">${esc(label)}</div>`;
       else if (type === 'scan') h += `<div class="row"><label>${esc(label)}${small}</label><div class="toggle ${STATE.status && STATE.status.scanning ? 'on' : ''}" id="tgScan"><i></i></div></div>`;
       else if (type === 'test') h += `<div class="row"><label>${esc(label)}${small}</label><button class="save dirty" id="btnTest" style="width:auto;padding:9px 18px;pointer-events:auto">Test</button></div>`;
+      else if (type === 'readonly') h += `<div class="row"><label>${esc(label)}${small}</label><strong class="set-value" style="color:var(--txt);font-size:12px">${esc(s[key] ?? '')}</strong></div>`;
       else if (type === 'reset') h += `<div class="row"><label>${esc(label)}${small}</label><button class="save danger" id="btnReset" style="width:auto;padding:9px 18px">Delete</button></div>`;
       else if (type === 'toggle') h += `<div class="row"><label>${esc(label)}${small}</label><div class="toggle ${s[key]?'on':''}" data-toggle="${esc(key)}"><i></i></div></div>`;
       else h += `<div class="row"><label>${esc(label)}${small}</label><input type="number" inputmode="decimal" step="${type==='int'?'1':'any'}" data-key="${esc(key)}" value="${esc(s[key] ?? '')}"></div>`;
