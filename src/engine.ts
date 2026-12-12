@@ -2534,12 +2534,14 @@ export interface EnrichedSignalRecord extends SignalRecord {
 export function getSignals(limit = 50): EnrichedSignalRecord[] {
   const cutoff = nowMs() - 86_400_000;
   const recent = STATE.signals.filter((s) => Number(s.created_ts || 0) >= cutoff);
+  // The stream keeps its own price map; _MARK_CACHE is only filled by the REST fallback
+  const marks = wsMarksFresh() ? WS.marks : _MARK_CACHE.map;
   return recent
     .slice(-limit)
     .reverse()
     .map((s) => {
       if (s.status !== "OPEN") return s;
-      const m = _MARK_CACHE.map.get(s.symbol);
+      const m = marks.get(s.symbol);
       if (!m || !Number.isFinite(m.markPrice) || m.markPrice <= 0 || !s.entry) return s;
       const rawPnl =
         s.direction === "LONG"
